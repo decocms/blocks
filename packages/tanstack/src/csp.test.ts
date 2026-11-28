@@ -5,7 +5,8 @@ import { withStudioCsp } from "./csp";
 
 const ANCESTORS =
   "frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio";
-const DEFAULTS = "https://studio.decocms.com https://studio-stg.decocms.com";
+const DEFAULTS =
+  "https://studio.decocms.com https://studio-stg.decocms.com https://editor.decocms.com";
 
 describe("withStudioCsp", () => {
   const env = process.env.DECO_STUDIO_ORIGIN;
@@ -19,7 +20,7 @@ describe("withStudioCsp", () => {
     expect(withStudioCsp("script-src 'self' 'nonce-x'; object-src 'none'")).toEqual([
       `script-src 'self' 'nonce-x' ${DEFAULTS}`,
       "object-src 'none'",
-      ANCESTORS,
+      `${ANCESTORS} https://editor.decocms.com`,
     ]);
   });
 

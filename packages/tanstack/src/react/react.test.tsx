@@ -60,7 +60,7 @@ describe("DecoDocument", () => {
     delete process.env.DECO_STUDIO_ORIGIN;
     try {
       expect(channel(await render({}, { nonce: "n1" }))).toBe(
-        '<script data-deco-studio-channel="" data-studio-origins="[&quot;https://studio.decocms.com&quot;,&quot;https://studio-stg.decocms.com&quot;]" nonce="n1">',
+        '<script data-deco-studio-channel="" data-studio-origins="[&quot;https://studio.decocms.com&quot;,&quot;https://studio-stg.decocms.com&quot;,&quot;https://editor.decocms.com&quot;]" nonce="n1">',
       );
       process.env.DECO_STUDIO_ORIGIN = "http://localhost:3000,https://studio.example.com";
       expect(channel(await render({}))).toContain(
@@ -96,7 +96,11 @@ describe("DecoDocument", () => {
         ),
         renderToString(
           <StudioChannel
-            studioOrigins={["https://studio.decocms.com", "https://studio-stg.decocms.com"]}
+            studioOrigins={[
+              "https://studio.decocms.com",
+              "https://studio-stg.decocms.com",
+              "https://editor.decocms.com",
+            ]}
             nonce="n1"
           />,
         ),

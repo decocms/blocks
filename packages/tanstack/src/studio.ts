@@ -36,11 +36,12 @@ export const STUDIO_ORIGIN = "https://studio.decocms.com";
 /**
  * The exact origins a page trusts for the Studio channel by default, and adds
  * to its CSP (`script-src`, `frame-ancestors`): Studio's production and
- * staging origins. No wildcard: each one is compared exactly.
+ * staging origins and deco Editor's (`editor.decocms.com`). No wildcard: each one is compared exactly.
  */
 export const DEFAULT_STUDIO_ORIGINS: readonly string[] = Object.freeze([
   STUDIO_ORIGIN,
   "https://studio-stg.decocms.com",
+  "https://editor.decocms.com",
 ]);
 
 /**

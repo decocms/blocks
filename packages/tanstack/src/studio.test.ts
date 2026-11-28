@@ -102,12 +102,13 @@ describe("studioOrigins (the origins the Studio channel trusts and the CSP allow
     expect(DEFAULT_STUDIO_ORIGINS).toEqual([
       "https://studio.decocms.com",
       "https://studio-stg.decocms.com",
+      "https://editor.decocms.com",
     ]);
     expect(DEFAULT_STUDIO_ORIGINS).toEqual(PROTOCOL_ORIGINS);
     expect(Object.isFrozen(DEFAULT_STUDIO_ORIGINS)).toBe(true);
     expect(studioOrigins()).toEqual(DEFAULT_STUDIO_ORIGINS);
-    // Each default is one of the frame-ancestors Studio already had.
-    for (const origin of DEFAULT_STUDIO_ORIGINS) expect(STUDIO_ORIGINS).toContain(origin);
+    // Each default is one of Studio's frame-ancestors (deco Editor's under https://*.decocms.com).
+    for (const origin of DEFAULT_STUDIO_ORIGINS) expect(isStudioOrigin(origin)).toBe(true);
   });
 
   it("DECO_STUDIO_ORIGIN, comma-separated, replaces the default; the binding option replaces both", () => {

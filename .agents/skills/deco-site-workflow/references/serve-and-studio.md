@@ -88,8 +88,8 @@ channel**, a small inline script the bindings put on every page:
   `<StudioPage pathTemplate={match.entry.path} />` on CMS pages so Studio opens the right page.
 
 The page trusts an exact list of Studio origins: the binding's `studioOrigins` option, else the
-`DECO_STUDIO_ORIGIN` env var (comma-separated), else `https://studio.decocms.com` and
-`https://studio-stg.decocms.com`. A page framed by any other origin does nothing. For a Studio you
+`DECO_STUDIO_ORIGIN` env var (comma-separated), else `https://studio.decocms.com`,
+`https://studio-stg.decocms.com` and deco Editor's `https://editor.decocms.com`. A page framed by any other origin does nothing. For a Studio you
 run locally, set `DECO_STUDIO_ORIGIN=http://localhost:3000` (its origin) for the site, and
 `DECO_STUDIO_URL` to its API base for the CLI.
 
