@@ -40,11 +40,13 @@ export const DEFAULT_STUDIO_ORIGIN = "https://studio.decocms.com";
 
 /**
  * The origins a page trusts unless the binding option or `DECO_STUDIO_ORIGIN`
- * (comma-separated) says otherwise: Studio's production and staging origins.
+ * (comma-separated) says otherwise: Studio's production and staging origins, and
+ * deco Editor's.
  */
 export const DEFAULT_STUDIO_ORIGINS: readonly string[] = Object.freeze([
   DEFAULT_STUDIO_ORIGIN,
   "https://studio-stg.decocms.com",
+  "https://editor.decocms.com",
 ]);
 
 /** The channel's own message types; a module's message types never start with `deco:`. */

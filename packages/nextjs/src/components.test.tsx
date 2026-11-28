@@ -60,7 +60,11 @@ describe("StudioBridge", () => {
       renderToStaticMarkup(<StudioShortcut site="acme" />) +
         renderToStaticMarkup(
           <preview.StudioChannel
-            studioOrigins={["https://studio.decocms.com", "https://studio-stg.decocms.com"]}
+            studioOrigins={[
+              "https://studio.decocms.com",
+              "https://studio-stg.decocms.com",
+              "https://editor.decocms.com",
+            ]}
           />,
         ),
     );
@@ -87,7 +91,11 @@ describe("StudioBridge", () => {
     delete process.env.DECO_STUDIO_ORIGIN;
     try {
       expect(origins(renderToStaticMarkup(<StudioBridge site="acme" nonce="n1" />))).toEqual([
-        ["https://studio.decocms.com", "https://studio-stg.decocms.com"],
+        [
+          "https://studio.decocms.com",
+          "https://studio-stg.decocms.com",
+          "https://editor.decocms.com",
+        ],
         "n1",
       ]);
       process.env.DECO_STUDIO_ORIGIN = "http://localhost:3000, https://studio.example.com";

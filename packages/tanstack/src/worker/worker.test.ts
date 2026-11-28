@@ -106,7 +106,7 @@ describe("always on: security headers and Studio framing", () => {
     const res = await get("/");
     const csp = res.headers.get("content-security-policy") ?? "";
     expect(csp).toBe(
-      "frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio",
+      "frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio https://editor.decocms.com",
     );
     expect(res.headers.has("x-frame-options")).toBe(false);
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
@@ -126,10 +126,10 @@ describe("always on: security headers and Studio framing", () => {
     });
     const res = await get("/");
     expect(res.headers.get("content-security-policy")).toBe(
-      "default-src 'self'; object-src 'none'; script-src 'self' https://studio.decocms.com https://studio-stg.decocms.com; frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio https://*.editor.example.com",
+      "default-src 'self'; object-src 'none'; script-src 'self' https://studio.decocms.com https://studio-stg.decocms.com https://editor.decocms.com; frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio https://editor.decocms.com https://*.editor.example.com",
     );
     expect(res.headers.get("content-security-policy-report-only")).toBe(
-      "script-src 'self' https://studio.decocms.com https://studio-stg.decocms.com; img-src https:",
+      "script-src 'self' https://studio.decocms.com https://studio-stg.decocms.com https://editor.decocms.com; img-src https:",
     );
   });
 
@@ -141,9 +141,9 @@ describe("always on: security headers and Studio framing", () => {
       },
     });
     expect((await get("/")).headers.get("content-security-policy")).toBe(
-      "script-src 'self' 'nonce-x' https://studio.decocms.com https://studio-stg.decocms.com; " +
-        "script-src-elem 'self' https://studio.decocms.com https://studio-stg.decocms.com; default-src 'self'; " +
-        "frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio",
+      "script-src 'self' 'nonce-x' https://studio.decocms.com https://studio-stg.decocms.com https://editor.decocms.com; " +
+        "script-src-elem 'self' https://studio.decocms.com https://studio-stg.decocms.com https://editor.decocms.com; default-src 'self'; " +
+        "frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio https://editor.decocms.com",
     );
   });
 

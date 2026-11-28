@@ -93,7 +93,7 @@ progress bar.
 
 **Studio's origins** are, in order: the `studioOrigins` prop, else the `DECO_STUDIO_ORIGIN`
 environment variable (comma-separated, read on the server; a local Studio such as
-`http://localhost:3000`), else Studio's production and staging origins (`DEFAULT_STUDIO_ORIGINS`
+`http://localhost:3000`), else Studio's production and staging origins and deco Editor's (`DEFAULT_STUDIO_ORIGINS`
 from `@decocms/tanstack`). Each entry must be an exact `http(s)` origin; anything else is dropped.
 The worker puts the same list into the CSP. If you set `studioOrigins` on `DecoDocument`, set the
 same list on `createDecoWorker`; `DECO_STUDIO_ORIGIN` sets both.
