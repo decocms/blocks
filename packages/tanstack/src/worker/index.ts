@@ -247,7 +247,8 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
   const dev = options.dev === true;
   // On the first HTML response, not at creation: the environment is read where
   // the document reads it.
-  let securityHeaders: Record<string, string> | undefined;
+  /** The HTML security headers, computed once: [0] a page's, [1] a Studio preview's. */
+  const securityHeaders: [Record<string, string>?, Record<string, string>?] = [];
   const preloadLinks = [
     ...(options.preload?.styles ?? []).map((href) => `<${href}>; rel=preload; as=style`),
     ...(options.preload?.fonts ?? []).map((href) => `<${href}>; rel=preload; as=font; crossorigin`),
@@ -644,12 +645,19 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     if (served.visitorCookie) response.headers.append("Set-Cookie", served.visitorCookie);
     dedupeSetCookies(response);
     if (isHtml(response)) {
-      securityHeaders ??= htmlSecurityHeaders(
+      // A Studio preview (a draft signal and a version the host check
+      // accepted; no-store and CDN no-store above) has no frame-ancestors:
+      // Studio's editor frame has an opaque origin no source can match.
+      const studioPreview = preview && decision.version !== null;
+      const variant = studioPreview ? 1 : 0;
+      securityHeaders[variant] ??= htmlSecurityHeaders(
         options.csp,
         dev,
         studioOrigins(options.studioOrigins),
+        studioPreview,
       );
-      for (const [k, v] of Object.entries(securityHeaders)) {
+      const headers = securityHeaders[variant];
+      for (const [k, v] of Object.entries(headers)) {
         if (!response.headers.has(k)) response.headers.set(k, v);
       }
       if (!served.routed) {

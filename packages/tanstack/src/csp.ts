@@ -28,6 +28,15 @@ export interface StudioCspOptions {
   dev?: boolean;
   /** Add `frame-ancestors` when the directives have none. Default `true`. */
   addFrameAncestors?: boolean;
+  /**
+   * A Studio preview (a draft or release link's response, never cached or
+   * shared): no `frame-ancestors` at all, the site's own included. Studio
+   * shows the editor in a sandboxed iframe with an opaque origin (`null`),
+   * and the browser checks every ancestor: no source matches that frame, not
+   * even `*`, so any `frame-ancestors` blocks the preview nested inside it.
+   * Every other directive is unchanged. Default `false`.
+   */
+  preview?: boolean;
 }
 
 /** The directives of a policy (`"a; b"` or `["a", "b"]`), trimmed, empty ones dropped. */
@@ -70,7 +79,8 @@ export function studioFrameAncestors(options: StudioCspOptions = {}): string[] {
  * `script-src` with `default-src`'s sources plus Studio's, which allows the
  * same scripts as before and Studio's modules. A policy that doesn't restrict
  * scripts, or forbids them all (`'none'`), keeps its scripts as they are.
- * A site's own `frame-ancestors` is kept as is.
+ * A site's own `frame-ancestors` is kept as is, except in a preview
+ * (`preview: true`), which gets none.
  */
 export function withStudioCsp(
   directives: string | readonly string[] | undefined,
@@ -90,6 +100,7 @@ export function withStudioCsp(
       }
     }
   }
+  if (options.preview) return list.filter((d) => nameOf(d) !== "frame-ancestors");
   if (options.addFrameAncestors !== false && !list.some((d) => nameOf(d) === "frame-ancestors")) {
     list.push(
       `frame-ancestors ${studioFrameAncestors({ ...options, studioOrigins: origins }).join(" ")}`,

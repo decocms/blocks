@@ -15,6 +15,14 @@ describe("withStudioCsp", () => {
     else process.env.DECO_STUDIO_ORIGIN = env;
   });
 
+  it("a preview gets no frame-ancestors, the site's own included; every other directive is unchanged", () => {
+    const site = "default-src 'self'; frame-ancestors 'self'";
+    expect(withStudioCsp(site, { preview: true })).toEqual(
+      withStudioCsp(site).filter((d) => !d.startsWith("frame-ancestors")),
+    );
+    expect(withStudioCsp(undefined, { preview: true })).toEqual([]);
+  });
+
   it("adds Studio's origins to script-src and a frame-ancestors when the policy has none", () => {
     delete process.env.DECO_STUDIO_ORIGIN;
     expect(withStudioCsp("script-src 'self' 'nonce-x'; object-src 'none'")).toEqual([

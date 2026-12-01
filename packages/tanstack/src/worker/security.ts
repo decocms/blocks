@@ -30,20 +30,26 @@ export interface CspOptions {
   frameAncestors?: readonly string[];
 }
 
-/** Every HTML response's security headers. `studioOrigins`: the list the Studio channel trusts. */
+/**
+ * Every HTML response's security headers. `studioOrigins`: the list the Studio
+ * channel trusts. `preview`: a Studio preview's response (never cached), whose
+ * policy has no `frame-ancestors` (`withStudioCsp`'s `preview`); with nothing
+ * else in it, no `Content-Security-Policy` at all.
+ */
 export function htmlSecurityHeaders(
   csp: CspOptions | undefined,
   dev: boolean,
   studioOrigins?: readonly string[],
+  preview = false,
 ): Record<string, string> {
-  const options = { studioOrigins, frameAncestors: csp?.frameAncestors, dev };
+  const options = { studioOrigins, frameAncestors: csp?.frameAncestors, dev, preview };
   const enforce = withStudioCsp(csp?.enforce, options);
   const reportOnly = cspDirectives(csp?.reportOnly).length
     ? withStudioCsp(csp?.reportOnly, { ...options, addFrameAncestors: false })
     : [];
   return {
     ...SECURITY_HEADERS,
-    "Content-Security-Policy": enforce.join("; "),
+    ...(enforce.length ? { "Content-Security-Policy": enforce.join("; ") } : {}),
     ...(reportOnly.length ? { "Content-Security-Policy-Report-Only": reportOnly.join("; ") } : {}),
   };
 }

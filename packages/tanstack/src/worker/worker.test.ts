@@ -116,6 +116,33 @@ describe("always on: security headers and Studio framing", () => {
     expect(res.headers.get("cross-origin-opener-policy")).toBe("same-origin-allow-popups");
   });
 
+  it("a Studio preview has no frame-ancestors (Studio's editor frame has an opaque origin), is never cached, and leaves normal pages as they were", async () => {
+    const { get } = setup({ csp: { enforce: "default-src 'self'" } });
+    const normal = (await get("/")).headers.get("content-security-policy");
+    expect(normal).toMatch(/; frame-ancestors 'self' https:\/\/studio\.decocms\.com /);
+    const res = await get(`/?__draft=${encodeURIComponent(POINTER)}`);
+    expect(res.headers.get("content-security-policy")).toBe(
+      normal
+        ?.split("; ")
+        .filter((d) => !d.startsWith("frame-ancestors"))
+        .join("; "),
+    );
+    expect(res.headers.get("cache-control")).toBe("max-age=0, no-cache, must-revalidate");
+    expect(res.headers.get("cdn-cache-control")).toBe("no-store");
+    expect(res.headers.get("vary")).toMatch(/Cookie/);
+    // Normal pages after a preview are unchanged.
+    expect((await get("/")).headers.get("content-security-policy")).toBe(normal);
+    // Only a draft signal with no CSP left: no header at all.
+    const bare = setup();
+    expect(
+      (await bare.get(`/?__draft=${encodeURIComponent(POINTER)}`)).headers.has(
+        "content-security-policy",
+      ),
+    ).toBe(false);
+    // A draft signal the host check refuses (junk) keeps the normal policy.
+    expect((await get("/?__draft=junk")).headers.get("content-security-policy")).toBe(normal);
+  });
+
   it("the site's enforced CSP gets frame-ancestors added and Studio's origins in script-src (from default-src); so does its report-only script-src", async () => {
     const { get } = setup({
       csp: {
