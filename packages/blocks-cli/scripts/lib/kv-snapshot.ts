@@ -138,24 +138,37 @@ export async function writeSnapshotToKv(
   await client.put(revisionKey(id), snap.revision);
 }
 
-/** Read both keys for deployment `id` back and confirm the revision matches. */
+/**
+ * Read both keys for deployment `id` back and confirm the revision matches.
+ *
+ * KV is eventually consistent: rewriting a key the edge has cached (every
+ * content push rewrites the live id's `index:revision`) can read back the OLD
+ * value for up to ~60 s. Failing on the first stale read made every sync pod
+ * exit 2 and the Job retry from scratch (about 3 pods per publish), so this
+ * re-reads until the write is visible or `attempts` run out (9 × 10 s ≈ 80 s,
+ * past the ~60 s propagation window).
+ */
 export async function verifySnapshotInKv(
   client: KvRestClient,
   expectedRevision: string,
   id: string,
+  {
+    attempts = 9,
+    delayMs = 10_000,
+    sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+  }: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<{ ok: boolean; reason?: string }> {
-  const [snapshot, revision] = await Promise.all([
-    client.get(snapshotKey(id)),
-    client.get(revisionKey(id)),
-  ]);
-  if (snapshot === null) return { ok: false, reason: `${snapshotKey(id)} missing` };
-  if (revision !== expectedRevision) {
-    return {
-      ok: false,
-      reason: `${revisionKey(id)} is "${revision}", expected "${expectedRevision}"`,
-    };
+  let reason = "";
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const [snapshot, revision] = await Promise.all([client.get(snapshotKey(id)), client.get(revisionKey(id))]);
+    if (snapshot !== null && revision === expectedRevision) return { ok: true };
+    reason =
+      snapshot === null
+        ? `${snapshotKey(id)} missing`
+        : `${revisionKey(id)} is "${revision}", expected "${expectedRevision}"`;
+    if (attempt < attempts) await sleep(delayMs);
   }
-  return { ok: true };
+  return { ok: false, reason: `${reason} (after ${attempts} reads)` };
 }
 
 /**
