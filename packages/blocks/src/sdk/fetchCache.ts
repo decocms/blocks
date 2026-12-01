@@ -61,6 +61,22 @@ export interface FetchCacheConfig {
    */
   staleIfErrorMs: number;
   /**
+   * Stale-while-revalidate window (ms): how long PAST the freshness TTL a
+   * last-good entry is served at once while a background refresh runs. Past it,
+   * and up to the stale-if-error window, the entry is no longer served on a
+   * healthy origin: the request fetches in the foreground and falls back to the
+   * last-good entry only when that fetch fails.
+   *
+   * Kept apart from `staleIfErrorMs` on purpose. With one window for both, a
+   * key nobody read for hours was answered from an entry up to
+   * `staleIfErrorMs` old (24 h for VTEX) on its first read, and every layer
+   * above stored that answer as new — a promotion that ended at midnight kept
+   * its price on the storefront in the morning.
+   *
+   * Defaults to `freshTtlMs.success`; never longer than `staleIfErrorMs`.
+   */
+  staleWhileRevalidateMs?: number;
+  /**
    * Inflight-slot backstop timeout (ms). Bounds how long a single hung
    * `fetch()` can hold a dedup entry alive. MUST stay ABOVE any per-call
    * timeout the underlying fetch owns — this is a last-resort leak backstop,
@@ -84,6 +100,12 @@ export interface FetchCacheOptions {
    * {@link FetchCacheConfig.staleIfErrorMs}. Set to 0 to disable stale serving.
    */
   sieMs?: number;
+  /**
+   * Stale-while-revalidate window in ms for this call. Defaults to the
+   * instance's {@link FetchCacheConfig.staleWhileRevalidateMs}; never longer
+   * than the call's stale-if-error window.
+   */
+  swrMs?: number;
 }
 
 export interface FetchCache {
@@ -130,6 +152,7 @@ function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T>
  */
 export function createFetchCache(config: FetchCacheConfig): FetchCache {
   const { provider, maxEntries, freshTtlMs, staleIfErrorMs, inflightBackstopMs } = config;
+  const staleWhileRevalidateMs = config.staleWhileRevalidateMs ?? freshTtlMs.success;
 
   const store = createCacheStore<CacheEntry>(
     `fetch:${provider}`,
@@ -178,6 +201,7 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
       ? await store.read(cacheKey)
       : store.get(cacheKey);
     const now = Date.now();
+    let lastGood: CacheEntry | undefined;
 
     if (entry) {
       const maxAge = opts?.ttl ?? freshTtlForStatus(entry.status);
@@ -189,52 +213,78 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
         return Promise.resolve(entry.body as T | null);
       }
 
-      // Beyond the stale-if-error window the last-good entry is too old to keep
-      // serving during an outage: drop it and fall through to a foreground
-      // refetch (cold path, counted as MISS there). On a healthy origin this is
-      // never reached because the background refresh keeps resetting createdAt.
       const sieMs = opts?.sieMs ?? staleIfErrorMs;
-      const tooStale = age > maxAge + sieMs;
+      const swrMs = Math.min(opts?.swrMs ?? staleWhileRevalidateMs, sieMs);
 
-      if (!tooStale) {
-        if (!entry.refreshing) {
+      if (age <= maxAge + swrMs) {
+        if (!entry.refreshing && !inflight.has(cacheKey)) {
           entry.refreshing = true;
           // Background refresh: no retry — stale data is already being served.
-          cacheBackground(
-            withTimeout(
-              executeFetch(cacheKey, doFetch),
-              inflightBackstopMs,
-              `fetchCache stale-refresh ${cacheKey}`,
-            )
-              .then((fresh) => {
-                const ttl = opts?.ttl ?? freshTtlForStatus(fresh.status);
-                const existingWasSuccess = entry.status >= 200 && entry.status < 300;
-                const freshIsError = fresh.status >= 400;
-                const wouldDowngrade = existingWasSuccess && freshIsError;
-                if (ttl > 0 && !wouldDowngrade) {
-                  store.set(
-                    cacheKey,
-                    fresh,
-                    fresh.createdAt + ttl + (opts?.sieMs ?? staleIfErrorMs),
-                  );
-                } else {
-                  entry.refreshing = false;
-                }
-              })
-              .catch(() => {
+          // Registered in `inflight` like a foreground fetch: a request that
+          // crosses the SWR window while it runs joins it instead of starting
+          // a second fetch, whose answer the slower background one could then
+          // overwrite with older data stamped as fresh.
+          const refresh: Promise<CacheEntry> = withTimeout(
+            executeFetch(cacheKey, doFetch),
+            inflightBackstopMs,
+            `fetchCache stale-refresh ${cacheKey}`,
+          )
+            .then((fresh) => {
+              const ttl = opts?.ttl ?? freshTtlForStatus(fresh.status);
+              const existingWasSuccess = entry.status >= 200 && entry.status < 300;
+              const freshIsError = fresh.status >= 400;
+              const wouldDowngrade = existingWasSuccess && freshIsError;
+              if (ttl > 0 && !wouldDowngrade) {
+                store.set(
+                  cacheKey,
+                  fresh,
+                  fresh.createdAt + ttl + (opts?.sieMs ?? staleIfErrorMs),
+                );
+              } else {
                 entry.refreshing = false;
-              }),
-          );
+              }
+              return fresh;
+            })
+            .finally(() => {
+              if (inflight.get(cacheKey) === refresh) inflight.delete(cacheKey);
+            });
+          refresh.catch(() => {
+            entry.refreshing = false;
+          });
+          cacheBackground(refresh);
+          inflight.set(cacheKey, refresh);
         }
-        // Serve last-good within the SIE window: this is the stale-while-
-        // revalidate serve.
+        // Serve last-good within the SWR window and refresh in the background.
         emit("STALE-HIT");
         return Promise.resolve(entry.body as T | null);
       }
 
-      store.delete(cacheKey);
-      // fall through to the cold path below with the dead entry removed
+      if (age <= maxAge + sieMs && entry.status >= 200 && entry.status < 300) {
+        // Past the SWR window, inside the stale-if-error window: fetch in the
+        // foreground, and answer with the last-good entry only if that fetch
+        // fails (throws, times out, or answers 4xx). The entry stays stored so
+        // the next request can fall back on it too.
+        lastGood = entry;
+      } else if (age > maxAge + sieMs) {
+        // Too old to serve even during an outage: drop it and fall through to a
+        // foreground refetch (cold path, counted as MISS there).
+        store.delete(cacheKey);
+      }
     }
+
+    // A last-good entry answers a failed foreground fetch (stale-if-error).
+    const fallBack = (e: CacheEntry): T | null => {
+      if (lastGood && e.status >= 400) {
+        emit("STALE-ERROR");
+        return lastGood.body as T | null;
+      }
+      return e.body as T | null;
+    };
+    const onError = (error: unknown): T | null => {
+      if (!lastGood) throw error;
+      emit("STALE-ERROR");
+      return lastGood.body as T | null;
+    };
 
     const existing = inflight.get(cacheKey);
     if (existing) {
@@ -247,9 +297,10 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
       let stalled = false;
       return joinInflight(
         existing.then((e) => {
-          if (!stalled) emit("HIT");
-          return e.body as T | null;
-        }),
+          if (stalled) return e.body as T | null;
+          if (!(lastGood && e.status >= 400)) emit("HIT");
+          return fallBack(e);
+        }, onError),
         () => {
           stalled = true;
           if (inflight.get(cacheKey) === existing) inflight.delete(cacheKey);
@@ -260,9 +311,13 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
       );
     }
 
-    // Cold miss: run the loader. Wrap with a timeout so `.finally()` always
-    // evicts the inflight slot even if `executeFetch` never settles.
-    emit("MISS");
+    // Cold miss (or a revalidation past the SWR window): run the loader. Wrap
+    // with a timeout so `.finally()` always evicts the inflight slot even if
+    // `executeFetch` never settles. With a last-good entry the decision is
+    // recorded once the fetch settles: MISS when it answers, STALE-ERROR when
+    // the last-good entry does.
+    if (!lastGood) emit("MISS");
+    const keep = lastGood;
     const promise = withTimeout(
       executeFetch(cacheKey, doFetch),
       inflightBackstopMs,
@@ -270,7 +325,9 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
     )
       .then((fresh) => {
         const ttl = opts?.ttl ?? freshTtlForStatus(fresh.status);
-        if (ttl > 0) {
+        // Never replace a last-good 2xx with an error answer.
+        const wouldDowngrade = keep !== undefined && fresh.status >= 400;
+        if (ttl > 0 && !wouldDowngrade) {
           store.set(cacheKey, fresh, fresh.createdAt + ttl + (opts?.sieMs ?? staleIfErrorMs));
         }
         return fresh;
@@ -283,7 +340,10 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
     // so joiners still get the answer.
     cacheBackground(promise);
     inflight.set(cacheKey, promise);
-    return promise.then((e) => e.body as T | null);
+    return promise.then((e) => {
+      if (keep && e.status < 400) emit("MISS");
+      return fallBack(e);
+    }, onError);
   }
 
   return {

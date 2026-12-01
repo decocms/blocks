@@ -34,12 +34,29 @@ export const FETCH_CACHE_FRESH_TTL_MS = {
  * Stale-if-error window: how long PAST the freshness TTL a last-good 2xx entry
  * may still be served when the origin is failing (5xx / timeout / circuit
  * open). This is the "availability first" knob — a warm key survives a full
- * VTEX outage for up to this long with zero upstream pressure; once an entry
- * is older than `freshTtl + this`, it's considered too stale to serve and the
- * error surfaces (→ the degraded / branded-error path takes over). Mirrors the
- * edge `sie` window sites configure for the product/listing cache profiles.
+ * VTEX outage for up to this long (one deduped upstream attempt per key at a
+ * time, failing fast while the circuit is open); once an entry is older than
+ * `freshTtl + this`, it's considered too stale to serve and the error surfaces
+ * (→ the degraded / branded-error path takes over). Mirrors the edge `sie`
+ * window sites configure for the product/listing cache profiles.
+ *
+ * Only on failure: a healthy VTEX is never answered from an entry older than
+ * `freshTtl + FETCH_CACHE_STALE_WHILE_REVALIDATE_MS`.
  */
 export const FETCH_CACHE_STALE_IF_ERROR_MS = 86_400_000; // 24h
+
+/**
+ * Stale-while-revalidate window: how long PAST the freshness TTL a 2xx entry is
+ * served at once while it refreshes in the background, VTEX healthy or not.
+ * Past it the request waits for VTEX and uses the last-good entry only if VTEX
+ * fails. Bounds how old a price or a stock level can be on a healthy origin:
+ * `success` (3 min) + this (3 min) = 6 min.
+ *
+ * Before this window existed the SIE window above did both jobs, so the first
+ * read of a key after a quiet night got the answer from before it — a
+ * promotion that ended at midnight kept its price in the morning.
+ */
+export const FETCH_CACHE_STALE_WHILE_REVALIDATE_MS = 180_000; // 3 min
 
 /**
  * Inflight-slot backstop timeout. Bounds how long a single hung `fetch()` can
