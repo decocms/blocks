@@ -217,34 +217,42 @@ export function createFetchCache(config: FetchCacheConfig): FetchCache {
       const swrMs = Math.min(opts?.swrMs ?? staleWhileRevalidateMs, sieMs);
 
       if (age <= maxAge + swrMs) {
-        if (!entry.refreshing) {
+        if (!entry.refreshing && !inflight.has(cacheKey)) {
           entry.refreshing = true;
           // Background refresh: no retry — stale data is already being served.
-          cacheBackground(
-            withTimeout(
-              executeFetch(cacheKey, doFetch),
-              inflightBackstopMs,
-              `fetchCache stale-refresh ${cacheKey}`,
-            )
-              .then((fresh) => {
-                const ttl = opts?.ttl ?? freshTtlForStatus(fresh.status);
-                const existingWasSuccess = entry.status >= 200 && entry.status < 300;
-                const freshIsError = fresh.status >= 400;
-                const wouldDowngrade = existingWasSuccess && freshIsError;
-                if (ttl > 0 && !wouldDowngrade) {
-                  store.set(
-                    cacheKey,
-                    fresh,
-                    fresh.createdAt + ttl + (opts?.sieMs ?? staleIfErrorMs),
-                  );
-                } else {
-                  entry.refreshing = false;
-                }
-              })
-              .catch(() => {
+          // Registered in `inflight` like a foreground fetch: a request that
+          // crosses the SWR window while it runs joins it instead of starting
+          // a second fetch, whose answer the slower background one could then
+          // overwrite with older data stamped as fresh.
+          const refresh: Promise<CacheEntry> = withTimeout(
+            executeFetch(cacheKey, doFetch),
+            inflightBackstopMs,
+            `fetchCache stale-refresh ${cacheKey}`,
+          )
+            .then((fresh) => {
+              const ttl = opts?.ttl ?? freshTtlForStatus(fresh.status);
+              const existingWasSuccess = entry.status >= 200 && entry.status < 300;
+              const freshIsError = fresh.status >= 400;
+              const wouldDowngrade = existingWasSuccess && freshIsError;
+              if (ttl > 0 && !wouldDowngrade) {
+                store.set(
+                  cacheKey,
+                  fresh,
+                  fresh.createdAt + ttl + (opts?.sieMs ?? staleIfErrorMs),
+                );
+              } else {
                 entry.refreshing = false;
-              }),
-          );
+              }
+              return fresh;
+            })
+            .finally(() => {
+              if (inflight.get(cacheKey) === refresh) inflight.delete(cacheKey);
+            });
+          refresh.catch(() => {
+            entry.refreshing = false;
+          });
+          cacheBackground(refresh);
+          inflight.set(cacheKey, refresh);
         }
         // Serve last-good within the SWR window and refresh in the background.
         emit("STALE-HIT");

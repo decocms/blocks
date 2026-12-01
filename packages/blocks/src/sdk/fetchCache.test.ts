@@ -222,6 +222,33 @@ describe("createFetchCache — past the SWR window", () => {
     expect(vtex.calls()).toBe(2);
   });
 
+  it("a request past the SWR window joins a background refresh still running", async () => {
+    // A refresh started inside the SWR window is slow; a request then crosses
+    // the window. It must join that refresh, not start a second fetch whose
+    // answer the slower refresh could overwrite with older data stamped fresh.
+    vi.useFakeTimers();
+    const cache = createFetchCache({ provider: "vtex", ...SWR });
+    let finishRefresh!: (r: Response) => void;
+    const vtex = upstream(
+      () => Promise.resolve(jsonResponse({ price: 405 })),
+      () => new Promise<Response>((resolve) => (finishRefresh = resolve)),
+      () => Promise.resolve(jsonResponse({ price: 999 })),
+    );
+
+    await cache.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 2000 - 1); // inside the SWR window
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 405 });
+
+    vi.setSystemTime(Date.now() + 2); // past it, the refresh still running
+    const crossing = cache.fetchWithCache("k", vtex.doFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    finishRefresh(jsonResponse({ price: 899 }));
+
+    expect(await crossing).toEqual({ price: 899 });
+    expect(vtex.calls()).toBe(2); // the crossing request made no fetch of its own
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 899 });
+  });
+
   it("defaults the SWR window to the success TTL and never exceeds the SIE window", async () => {
     vi.useFakeTimers();
     const vtex = upstream(() => Promise.resolve(jsonResponse({ v: 1 })));
