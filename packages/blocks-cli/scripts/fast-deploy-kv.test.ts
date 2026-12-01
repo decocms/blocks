@@ -228,13 +228,36 @@ describe("kv-snapshot helpers", () => {
     await expect(verifySnapshotInKv(client, snap.revision, ID)).resolves.toEqual({ ok: true });
   });
 
-  it("verify fails when the revision mismatches", async () => {
+  it("verify fails when the revision never matches", async () => {
     const { client } = makeClient({
       [snapshotKey(ID)]: "{}",
       [revisionKey(ID)]: "other",
     });
-    const res = await verifySnapshotInKv(client, "expected", ID);
+    const slept: number[] = [];
+    const res = await verifySnapshotInKv(client, "expected", ID, {
+      attempts: 3,
+      delayMs: 5,
+      sleep: async (ms) => void slept.push(ms),
+    });
     expect(res.ok).toBe(false);
+    expect(res.reason).toContain("after 3 reads");
+    expect(slept).toEqual([5, 5]);
+  });
+
+  it("verify waits out a stale (eventually consistent) read", async () => {
+    const { client, store } = makeClient({
+      [snapshotKey(ID)]: "{}",
+      [revisionKey(ID)]: "old",
+    });
+    let reads = 0;
+    const res = await verifySnapshotInKv(client, "new", ID, {
+      sleep: async () => {
+        // The edge catches up after the second stale read.
+        if (++reads === 2) store.set(revisionKey(ID), "new");
+      },
+    });
+    expect(res).toEqual({ ok: true });
+    expect(reads).toBe(2);
   });
 
   it("setLiveDeployment writes index:live", async () => {
