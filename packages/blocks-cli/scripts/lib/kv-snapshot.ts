@@ -145,14 +145,15 @@ export async function writeSnapshotToKv(
  * content push rewrites the live id's `index:revision`) can read back the OLD
  * value for up to ~60 s. Failing on the first stale read made every sync pod
  * exit 2 and the Job retry from scratch (about 3 pods per publish), so this
- * re-reads until the write is visible or `attempts` run out.
+ * re-reads until the write is visible or `attempts` run out (9 × 10 s ≈ 80 s,
+ * past the ~60 s propagation window).
  */
 export async function verifySnapshotInKv(
   client: KvRestClient,
   expectedRevision: string,
   id: string,
   {
-    attempts = 7,
+    attempts = 9,
     delayMs = 10_000,
     sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
   }: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
