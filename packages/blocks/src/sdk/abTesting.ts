@@ -7,11 +7,14 @@
  *
  * Features:
  * - FNV-1a IP hashing for stable, deterministic bucket assignment
- * - Sticky bucketing via cookie ("bucket:ratioPct" format) — the cookie carries
- *   a fingerprint of the KV ratio at the time of assignment. When the ratio
- *   changes in KV, all cookies with the old fingerprint are re-evaluated
- *   against the new threshold, so the distribution rebalances in one visit
- *   per user; once stable, cookies converge and become sticky again.
+ * - Sticky bucketing via cookie ("bucket:ratioPct[:version]" format) — the
+ *   cookie carries a fingerprint of the KV split at the time of assignment:
+ *   the ratio and, when set, `abTest.version`. When either changes in KV, all
+ *   cookies with the old fingerprint are re-evaluated against the new
+ *   threshold, so the distribution rebalances in one visit per user; once
+ *   stable, cookies converge and become sticky again. A new `version` is how a
+ *   new test starts clean: without it, returning to a ratio an earlier test
+ *   used (e.g. 50/50 again) honors that test's cookies.
  * - Query param override for QA (?_deco_bucket=worker)
  * - Circuit breaker: worker errors auto-fallback to legacy origin
  * - Fallback proxy with hostname rewriting (Set-Cookie, Location, body)
@@ -58,7 +61,25 @@ interface KVNamespace {
 export interface SiteConfig {
 	workerName: string;
 	fallbackOrigin: string;
-	abTest?: { ratio: number };
+	abTest?: {
+		ratio: number;
+		/**
+		 * Identifies one run of the split. Written into the bucket cookie next
+		 * to the ratio fingerprint; a cookie written under another version, or
+		 * under none, is re-evaluated instead of honored.
+		 *
+		 * Set a new value when a new test starts. The ratio alone cannot tell
+		 * two runs apart: cookies last a year, so going back to a ratio an
+		 * earlier test used (50/50 → 0 → 50/50) would bring that test's
+		 * assignments back for every visitor who still carries its cookie and
+		 * now has another IP.
+		 *
+		 * `[A-Za-z0-9_.-]`, up to 32 characters (it goes into a cookie value);
+		 * anything else is ignored, as if unset. Leave it unset to keep the
+		 * `<bucket>:<ratioPct>` cookies already issued.
+		 */
+		version?: string;
+	};
 }
 
 export type Bucket = "worker" | "fallback";
@@ -73,8 +94,9 @@ export interface ABTestConfig {
 	/**
 	 * Cookie max-age in seconds. @default 31536000 (1 year)
 	 *
-	 * Long by design: the cookie's ratio fingerprint handles invalidation
-	 * (a change in KV ratio implicitly invalidates all old cookies), so
+	 * Long by design: the cookie's split fingerprint handles invalidation
+	 * (a change in KV ratio or `abTest.version` implicitly invalidates all
+	 * old cookies), so
 	 * there's no need for the browser to expire the cookie to pick up
 	 * ratio changes. Shorter values just cause more user-bucket churn
 	 * across sessions without any rebalancing benefit.
@@ -163,12 +185,28 @@ function ratioToPct(ratio: number): number {
 	return Math.round(ratio * RATIO_PCT_MAX);
 }
 
+/** What `abTest.version` may contain: it is written verbatim into the cookie value. */
+const SPLIT_VERSION_RE = /^[A-Za-z0-9_.-]{1,32}$/;
+
+/** The split version as it goes into the cookie, or `null` when unset or not usable. */
+function splitVersionOf(version: string | undefined | null): string | null {
+	if (version == null || version === "") return null;
+	return SPLIT_VERSION_RE.test(version) ? version : null;
+}
+
+/** The cookie value for a bucket under the current split. */
+function bucketCookieValue(bucket: Bucket, ratioPct: number, version: string | null): string {
+	return version ? `${bucket}:${ratioPct}:${version}` : `${bucket}:${ratioPct}`;
+}
+
 /**
  * Parse the bucket cookie value.
  *
- * Format: "worker:50" (bucket + ratioPct fingerprint, 0–100). The fingerprint
- * is the KV ratio at the time the cookie was set. Callers must compare it
- * against the current KV ratio and only honor the cookie when they match.
+ * Format: "worker:50" or "worker:50:dez26" — the bucket, the ratioPct
+ * fingerprint (0–100) and, when the KV split has one, its `version`. The
+ * fingerprint is the KV split at the time the cookie was set. Callers must
+ * compare it against the current split and only honor the cookie when both
+ * the ratio and the version match (see `matchesSplit`).
  *
  * Legacy formats ("worker:1711540800" with unix timestamp, or bare
  * "worker"/"fallback") parse to `null` so they're treated as missing and
@@ -177,19 +215,30 @@ function ratioToPct(ratio: number): number {
  */
 function parseBucketCookie(
 	raw: string | undefined,
-): { bucket: Bucket; ratioPct: number } | null {
+): { bucket: Bucket; ratioPct: number; version: string | null } | null {
 	if (!raw) return null;
 
-	const colonIdx = raw.indexOf(":");
-	if (colonIdx <= 0) return null;
-
-	const bucket = raw.slice(0, colonIdx);
+	const [bucket, pct, version, ...rest] = raw.split(":");
+	if (rest.length > 0) return null;
 	if (bucket !== "worker" && bucket !== "fallback") return null;
 
-	const ratioPct = parseInt(raw.slice(colonIdx + 1), 10);
-	if (isNaN(ratioPct) || ratioPct < 0 || ratioPct > RATIO_PCT_MAX) return null;
+	// Up to 3 digits: a legacy unix timestamp must not parse as a ratio.
+	if (!pct || !/^\d{1,3}$/.test(pct)) return null;
+	const ratioPct = Number(pct);
+	if (ratioPct > RATIO_PCT_MAX) return null;
 
-	return { bucket, ratioPct };
+	if (version !== undefined && !SPLIT_VERSION_RE.test(version)) return null;
+
+	return { bucket, ratioPct, version: version ?? null };
+}
+
+/** Whether a parsed cookie was written under the current split (ratio and version). */
+function matchesSplit(
+	parsed: { ratioPct: number; version: string | null },
+	ratioPct: number,
+	version: string | null,
+): boolean {
+	return parsed.ratioPct === ratioPct && parsed.version === version;
 }
 
 // ---------------------------------------------------------------------------
@@ -199,30 +248,34 @@ function parseBucketCookie(
 /**
  * Deterministically assign a bucket based on:
  * 1. Query param override (?_deco_bucket=worker)
- * 2. Existing cookie whose ratio fingerprint matches the current KV ratio
+ * 2. Existing cookie whose split fingerprint matches the current KV split
+ *    (ratio and `abTest.version`)
  * 3. IP hash against ratio threshold
  *
- * Step 2 is the key correctness property: a cookie set when the KV ratio
- * was X is only trusted while the KV ratio is still X. When the operator
- * changes the ratio in KV, all cookies with the old fingerprint fall
- * through to step 3 and are re-evaluated against the new threshold — the
- * fnv1a IP hash being deterministic means each user converges to the new
- * distribution in a single visit, then the cookie is re-issued with the
- * new fingerprint and becomes sticky again.
+ * Step 2 is the key correctness property: a cookie set when the KV split
+ * was X is only trusted while the KV split is still X. When the operator
+ * changes the ratio — or the version, to start a new test — in KV, all
+ * cookies with the old fingerprint fall through to step 3 and are
+ * re-evaluated against the new threshold — the fnv1a IP hash being
+ * deterministic means each user converges to the new distribution in a
+ * single visit, then the cookie is re-issued with the new fingerprint and
+ * becomes sticky again.
  */
 export function getStableBucket(
 	request: Request,
 	ratio: number,
 	url: URL,
 	cookieName: string = "_deco_bucket",
+	splitVersion?: string,
 ): Bucket {
 	const override = url.searchParams.get(cookieName);
 	if (override === "worker" || override === "fallback") return override;
 
 	const currentRatioPct = ratioToPct(ratio);
+	const version = splitVersionOf(splitVersion);
 	const cookies = parseCookies(request.headers.get("cookie") ?? "");
 	const parsed = parseBucketCookie(cookies[cookieName]);
-	if (parsed && parsed.ratioPct === currentRatioPct) return parsed.bucket;
+	if (parsed && matchesSplit(parsed, currentRatioPct, version)) return parsed.bucket;
 
 	if (currentRatioPct <= 0) return "fallback";
 	if (currentRatioPct >= RATIO_PCT_MAX) return "worker";
@@ -234,12 +287,13 @@ export function getStableBucket(
 
 /**
  * Tag a response with the bucket assignment and refresh the sticky cookie
- * when the current bucket/ratio differs from what the cookie carries.
+ * when the current bucket/split differs from what the cookie carries.
  *
- * The cookie value is `<bucket>:<ratioPct>` — see `parseBucketCookie`. The
- * fingerprint is what makes ratio changes in KV propagate automatically:
- * when the operator bumps the ratio, this function rewrites the cookie on
- * the next response so the user starts honoring the new threshold.
+ * The cookie value is `<bucket>:<ratioPct>`, or `<bucket>:<ratioPct>:<version>`
+ * when the KV split has a version — see `parseBucketCookie`. The fingerprint
+ * is what makes split changes in KV propagate automatically: when the
+ * operator bumps the ratio or the version, this function rewrites the cookie
+ * on the next response so the user starts honoring the new threshold.
  */
 export function tagBucket(
 	response: Response,
@@ -249,23 +303,25 @@ export function tagBucket(
 	ratio: number,
 	cookieName: string = "_deco_bucket",
 	maxAge: number = 60 * 60 * 24 * 365,
+	splitVersion?: string,
 ): Response {
 	const res = new Response(response.body, response);
 	res.headers.set("x-deco-bucket", bucket);
 
 	const currentRatioPct = ratioToPct(ratio);
+	const version = splitVersionOf(splitVersion);
 	const cookies = parseCookies(request.headers.get("cookie") ?? "");
 	const parsed = parseBucketCookie(cookies[cookieName]);
 
 	const needsSet =
 		!parsed ||
 		parsed.bucket !== bucket ||
-		parsed.ratioPct !== currentRatioPct;
+		!matchesSplit(parsed, currentRatioPct, version);
 
 	if (needsSet) {
 		res.headers.append(
 			"set-cookie",
-			`${cookieName}=${bucket}:${currentRatioPct}; Path=/; Max-Age=${maxAge}; Domain=${hostname}; SameSite=Lax`,
+			`${cookieName}=${bucketCookieValue(bucket, currentRatioPct, version)}; Path=/; Max-Age=${maxAge}; Domain=${hostname}; SameSite=Lax`,
 		);
 	}
 
@@ -515,7 +571,8 @@ export function withABTesting(
 			}
 
 			const ratio = siteConfig.abTest?.ratio ?? 0;
-			const bucket = getStableBucket(request, ratio, url, cookieName);
+			const splitVersion = siteConfig.abTest?.version;
+			const bucket = getStableBucket(request, ratio, url, cookieName, splitVersion);
 
 			// Tee the request so the outer `catch` below can still pass the
 			// original (with body intact) to `handler.fetch` if proxyToFallback
@@ -538,6 +595,7 @@ export function withABTesting(
 						ratio,
 						cookieName,
 						cookieMaxAge,
+						splitVersion,
 					);
 				}
 
@@ -552,6 +610,7 @@ export function withABTesting(
 						ratio,
 						cookieName,
 						cookieMaxAge,
+						splitVersion,
 					);
 				} catch (err) {
 					if (!circuitBreaker) throw err;
@@ -574,6 +633,7 @@ export function withABTesting(
 						ratio,
 						cookieName,
 						cookieMaxAge,
+						splitVersion,
 					);
 				}
 			} catch (err) {
