@@ -9,6 +9,7 @@ import { parseSegmentCookie, SEGMENT_COOKIE, type StoredFlag, trafficToPct } fro
 import { joinInflight, withInflightTimeout } from "../sdk/inflightTimeout";
 import { normalizeUrlsInObject } from "../sdk/normalizeUrls";
 import { stripTrackingParams } from "../sdk/urlUtils";
+import { capAtNextDateBoundary } from "./dateBoundaries";
 import {
   DEFAULT_DEFERRED_ROOT_MARGIN,
   DEFAULT_DEFERRED_TRIGGER,
@@ -1393,9 +1394,12 @@ function sharedResolvedLayout(
       `resolvedLayout ${cacheKey}`,
     );
   }
+  // Matchers inside the layout are evaluated during `run()`; a date matcher's
+  // answer is only good until the next boundary after this instant.
+  const startedAt = Date.now();
   const p: Promise<ResolvedSection[]> = withInflightTimeout(
     run().then((results) => {
-      setCachedResolvedLayout(cacheKey, results);
+      setCachedResolvedLayout(cacheKey, results, startedAt);
       return results;
     }),
     `resolvedLayout ${cacheKey}`,
@@ -1444,15 +1448,17 @@ async function getCachedResolvedLayout(blockKey: string): Promise<ResolvedSectio
   return entry.sections;
 }
 
-function setCachedResolvedLayout(blockKey: string, sections: ResolvedSection[]): void {
-  resolvedLayoutCache.set(
-    blockKey,
-    {
-      sections,
-      expiresAt: Date.now() + RESOLVE_CACHE_TTL,
-    },
-    Date.now() + RESOLVE_CACHE_TTL,
-  );
+function setCachedResolvedLayout(
+  blockKey: string,
+  sections: ResolvedSection[],
+  resolvedAt: number,
+): void {
+  // Dies right after the next date-matcher boundary, so a layout holding a
+  // scheduled variant (a Header menu, a tip bar) flips on time instead of up
+  // to RESOLVE_CACHE_TTL late. A resolution that straddled a boundary gets an
+  // `expiresAt` in the past and is not stored.
+  const expiresAt = capAtNextDateBoundary(Date.now() + RESOLVE_CACHE_TTL, resolvedAt);
+  resolvedLayoutCache.set(blockKey, { sections, expiresAt }, expiresAt);
 }
 
 /**

@@ -26,7 +26,12 @@
  */
 
 import type { MatcherContext, ResolvedSection } from "@decocms/blocks/cms";
-import { loadBlocks, onChange, resolvePageSections } from "@decocms/blocks/cms";
+import {
+  capAtNextDateBoundary,
+  loadBlocks,
+  onChange,
+  resolvePageSections,
+} from "@decocms/blocks/cms";
 import {
   cacheBackground,
   createCacheStore,
@@ -173,11 +178,18 @@ export async function resolveSiteGlobals(matcherCtx?: MatcherContext): Promise<{
   // identity: a stale owner must not evict a newer flight a joiner published.
   const p: Promise<CacheEntry> = (async () => {
     try {
+      // The resolution evaluates the globals' matchers. A date matcher's answer
+      // holds only until the next boundary after this instant: without the cap
+      // a campaign alert scheduled for 23:59 kept the old variant up to
+      // `cacheTtlMs` late (and the page cache then held that render). A
+      // resolution straddling a boundary gets a past `expiresAt` and is not
+      // stored (`cache.set` refuses it).
+      const resolvedAt = Date.now();
       const resolvedSections = await resolvePageSections(rawRefs, matcherCtx);
       const entry: CacheEntry = {
         resolvedSections,
         rawRefs,
-        expiresAt: Date.now() + cacheTtlMs,
+        expiresAt: capAtNextDateBoundary(Date.now() + cacheTtlMs, resolvedAt),
       };
       cache.set(cacheKey, entry, entry.expiresAt);
       return entry;

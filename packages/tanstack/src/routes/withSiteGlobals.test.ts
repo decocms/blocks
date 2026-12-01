@@ -4,13 +4,21 @@ const { onChangeListeners } = vi.hoisted(() => ({
   onChangeListeners: [] as Array<() => void>,
 }));
 
-vi.mock("@decocms/blocks/cms", () => ({
-  loadBlocks: vi.fn(),
-  onChange: vi.fn((listener: () => void) => {
-    onChangeListeners.push(listener);
-  }),
-  resolvePageSections: vi.fn(),
-}));
+vi.mock("@decocms/blocks/cms", async () => {
+  // The real boundary arithmetic, over the date matchers of whatever the
+  // mocked `loadBlocks` returns.
+  const real = await vi.importActual<typeof import("@decocms/blocks/cms")>("@decocms/blocks/cms");
+  const loadBlocks = vi.fn();
+  return {
+    loadBlocks,
+    onChange: vi.fn((listener: () => void) => {
+      onChangeListeners.push(listener);
+    }),
+    resolvePageSections: vi.fn(),
+    capAtNextDateBoundary: (expiresAt: number, now: number) =>
+      real.capAtNextDateBoundary(expiresAt, now, real.collectDateBoundaries(loadBlocks() ?? {})),
+  };
+});
 
 import { loadBlocks, resolvePageSections } from "@decocms/blocks/cms";
 import {
@@ -144,6 +152,43 @@ describe("withSiteGlobals", () => {
       await resolveSiteGlobals();
 
       expect(mockedResolvePageSections).toHaveBeenCalledTimes(1);
+    });
+
+    it("expires right after the next date-matcher boundary, not 5 min later", async () => {
+      // A campaign alert in site.global ending at 23:59 (BRT): the cached
+      // resolution must not outlive it. Before the cap it flipped up to 5 min
+      // late, and the page cache then held that render (16 min on a real store).
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const t0 = Date.parse("2026-12-01T02:58:00Z");
+        vi.setSystemTime(t0);
+        mockedLoadBlocks.mockReturnValue({
+          site: { global: [{ __resolveType: "Alerta" }] },
+          Alerta: {
+            __resolveType: "website/flags/multivariate/section.ts",
+            variants: [
+              {
+                rule: { __resolveType: "website/matchers/date.ts", end: "2026-12-01T02:59:00Z" },
+                value: { __resolveType: "site/sections/Content/Alert.tsx" },
+              },
+            ],
+          },
+        });
+        mockedResolvePageSections
+          .mockResolvedValueOnce([{ component: "CyberMonday.tsx", props: {}, key: "old" }])
+          .mockResolvedValueOnce([{ component: "Bazar.tsx", props: {}, key: "new" }]);
+
+        expect((await resolveSiteGlobals()).resolvedSections[0].key).toBe("old");
+        vi.setSystemTime(t0 + 30_000);
+        expect((await resolveSiteGlobals()).resolvedSections[0].key).toBe("old");
+        expect(mockedResolvePageSections).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(Date.parse("2026-12-01T02:59:00.001Z"));
+        expect((await resolveSiteGlobals()).resolvedSections[0].key).toBe("new");
+        expect(mockedResolvePageSections).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("threads matcherCtx to resolvePageSections", async () => {

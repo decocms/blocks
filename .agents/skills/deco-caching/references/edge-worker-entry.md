@@ -88,3 +88,16 @@ The active version is exposed on HTML responses (not `/_serverFn` ones) via the 
 ```bash
 curl -sI https://www.example.com/ | grep -i x-cache-version
 ```
+
+## Date-matcher boundaries
+
+Each `start`/`end` of a `website/matchers/date.ts` in the published decofile is a boundary: from it on, the same request can resolve to another variant. Caches holding matcher output stop there instead of running their TTL (`@decocms/blocks/cms` `dateBoundaries.ts`; boundaries memoized per decofile object). The instant `b` itself is treated as ambiguous (the strict matcher in `matchers/builtins.ts` and the inclusive fallback in `cms/resolve.ts` disagree there): entries die by `b - 1`, and a copy rendered at or before `b` is stale from `b` on.
+
+- **Edge HTML**: a copy whose `X-Deco-Stored-At` is before a boundary that has since been reached is a MISS (`X-Cache-Reason: date-boundary`), neither fresh nor STALE-HIT; it still backs stale-if-error. `X-Deco-Stored-At` is when the render *started*, so a render straddling the boundary counts as pre-boundary.
+- **`/_serverFn`**: same MISS rule and header. This path has no stale-if-error fallback (it never had one).
+- **Browser and CDN**: `max-age`, `stale-while-revalidate`, `stale-if-error` and the `CDN-Cache-Control` TTL are cut at the next boundary after the moment the body was rendered (`cacheHeadersUntilDateBoundary`, `cdnCacheControlUntilDateBoundary`), so a STALE-ERROR copy or a straddling render gets no downstream window.
+- **Site globals, resolved layouts** (5 min each): `expiresAt` capped before the next boundary after the resolution started (`capAtNextDateBoundary`). **Layout loader output** is dated from the request's start, since its props were matcher-resolved before the loader ran.
+
+Not covered: `website/matchers/cron.ts`, the client route cache (`staleTime`), `cachedLoader` and the SWR fetch cache (they hold upstream data, not matcher output).
+
+Measured before this, on a production store: a `site.global` tip bar scheduled for 23:59 flipped at ~00:15 on desktop (5 min site-globals cache + 900 s of `static` edge freshness). Cost: at each boundary every cached entry of the site is a MISS. Concurrent requests for the same entry can all miss before the first refresh is stored (the HTML MISS path has no single-flight), so the burst can be larger than one render per entry. Measured across 25 TanStack stores (01/12/2026): at most 4 boundaries a day, 59% of them between 23:00 and 00:59 BRT.
