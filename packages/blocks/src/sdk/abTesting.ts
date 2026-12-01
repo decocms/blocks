@@ -188,9 +188,15 @@ function ratioToPct(ratio: number): number {
 /** What `abTest.version` may contain: it is written verbatim into the cookie value. */
 const SPLIT_VERSION_RE = /^[A-Za-z0-9_.-]{1,32}$/;
 
-/** The split version as it goes into the cookie, or `null` when unset or not usable. */
-function splitVersionOf(version: string | undefined | null): string | null {
-	if (version == null || version === "") return null;
+/**
+ * The split version as it goes into the cookie, or `null` when unset or not
+ * usable. Typed `unknown`: it comes from JSON in KV, and a number there
+ * (`"version": 2026`) would pass `RegExp.test` (which coerces) and come back as
+ * a number — written as `:2026`, parsed back as the string "2026", never equal,
+ * so every response would re-draw the visitor and re-set the cookie.
+ */
+function splitVersionOf(version: unknown): string | null {
+	if (typeof version !== "string" || version === "") return null;
 	return SPLIT_VERSION_RE.test(version) ? version : null;
 }
 
