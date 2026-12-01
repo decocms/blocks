@@ -544,3 +544,37 @@ describe("split version — a new test starts clean at a ratio an earlier test u
     expect(res.headers.get("set-cookie")).toContain("_deco_bucket=worker:100:dez26");
   });
 });
+
+describe("split version — a non-string version in KV is ignored, as if unset", () => {
+  const IP = "203.0.113.7";
+  const requestWith = (cookie?: string) =>
+    new Request(`https://${REAL_HOST}/`, {
+      headers: { "cf-connecting-ip": IP, ...(cookie ? { cookie } : {}) },
+    });
+  const drawn = getStableBucket(requestWith(), 0.5, makeUrl("/"));
+  const other = drawn === "worker" ? "fallback" : "worker";
+
+  it("getStableBucket honors the unversioned cookie when the version is a number", () => {
+    expect(
+      getStableBucket(requestWith(`_deco_bucket=${other}:50`), 0.5, makeUrl("/"), undefined, 2026 as unknown as string),
+    ).toBe(other);
+  });
+
+  it("withABTesting writes an unversioned cookie once and then leaves it alone", async () => {
+    const kv = makeFakeKv({
+      workerName: "test",
+      fallbackOrigin: FALLBACK_HOST,
+      abTest: { ratio: 1, version: 2026 as unknown as string },
+    });
+    const handler: WorkerHandler = { fetch: vi.fn(async () => new Response("worker")) };
+    const wrapped = withABTesting(handler, { kvBinding: "KV" });
+    const env = { KV: kv } as unknown as Record<string, unknown>;
+
+    const first = await wrapped.fetch(requestWith(), env, makeCtx());
+    const cookie = first.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain("_deco_bucket=worker:100;");
+
+    const second = await wrapped.fetch(requestWith("_deco_bucket=worker:100"), env, makeCtx());
+    expect(second.headers.get("set-cookie")).toBeNull();
+  });
+});
