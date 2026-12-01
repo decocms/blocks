@@ -26,6 +26,7 @@
  */
 
 import {
+  dateBoundaryCrossed,
   getRevision,
   getSectionOptions,
   isBot,
@@ -43,7 +44,6 @@ import { DECO_MATCHERS_OVERRIDE_PARAM } from "@decocms/blocks/matchers/override"
 import { clearLoaderCache } from "@decocms/blocks/sdk/cachedLoader";
 import {
   type CacheProfileName,
-  cacheHeaders,
   canonicalizeServerFnPayloadForCacheKey,
   detectCacheProfile,
   edgeCacheConfig,
@@ -100,6 +100,7 @@ import { reconfigureAppsOnce } from "@decocms/blocks-admin/apps/autoconfig";
 import { buildHtmlShell } from "@decocms/blocks-admin/sdk/htmlShell";
 import { getAppMiddleware } from "@decocms/blocks-admin/sdk/setupApps";
 import { CSEG_BAG_KEY, CSEG_PARAM, segmentToken } from "./cdnSegment";
+import { cacheHeadersUntilDateBoundary } from "./dateBoundaryCache";
 import {
   applyDraftCookieAndHeaders,
   bindRequestDraft,
@@ -3061,14 +3062,19 @@ export function createDecoWorkerEntry(
         }
       }
 
-      if (sfnCached && sfnEdge.fresh > 0) {
-        const storedAt = Number(sfnCached.headers.get("X-Deco-Stored-At") || "0");
+      // A copy rendered before a date-matcher boundary that has since passed may
+      // carry a variant that is no longer live (a campaign that ended at 23:59):
+      // neither fresh nor stale, it is a MISS. See dateBoundaries.ts.
+      const sfnStoredAt = Number(sfnCached?.headers.get("X-Deco-Stored-At") || "0");
+      const sfnCrossed = sfnStoredAt > 0 && dateBoundaryCrossed(sfnStoredAt, Date.now());
+      if (sfnCached && sfnEdge.fresh > 0 && !sfnCrossed) {
+        const storedAt = sfnStoredAt;
         const ageSec = storedAt > 0 ? (Date.now() - storedAt) / 1000 : Infinity;
 
         if (ageSec < sfnEdge.fresh) {
           recordCacheMetric(true, sfnProfile, "HIT", "edge");
           const out = new Response(sfnCached.body, sfnCached);
-          const hdrs = cacheHeaders(sfnProfile);
+          const hdrs = cacheHeadersUntilDateBoundary(sfnProfile);
           for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
           out.headers.set("X-Cache", "HIT");
           out.headers.set("X-Cache-Profile", sfnProfile);
@@ -3093,6 +3099,7 @@ export function createDecoWorkerEntry(
                     ? canonicalizeServerFnPayloadForCacheKey(body, [])
                     : body;
                   const bgReq = new Request(request, { body: bgBody, method: "POST" });
+                  const bgStartedAt = Date.now();
                   const bgOrigin = await serverEntry.fetch(bgReq, env, ctx);
                   if (
                     bgOrigin.status === 200 &&
@@ -3103,7 +3110,8 @@ export function createDecoWorkerEntry(
                     const ttl = sfnEdge.fresh + Math.max(sfnEdge.swr, sfnEdge.sie);
                     const toStore = bgOrigin.clone();
                     toStore.headers.set("Cache-Control", `public, max-age=${ttl}`);
-                    toStore.headers.set("X-Deco-Stored-At", String(Date.now()));
+                    // When the render STARTED: its matchers saw that instant.
+                    toStore.headers.set("X-Deco-Stored-At", String(bgStartedAt));
                     toStore.headers.delete("CDN-Cache-Control");
                     toStore.headers.delete("X-Deco-Cacheable");
                     await serverFnCache.put(sfnCacheKey, toStore);
@@ -3114,7 +3122,7 @@ export function createDecoWorkerEntry(
               })().finally(release),
             );
           const out = new Response(sfnCached.body, sfnCached);
-          const hdrs = cacheHeaders(sfnProfile);
+          const hdrs = cacheHeadersUntilDateBoundary(sfnProfile);
           for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
           out.headers.set("X-Cache", "STALE-HIT");
           out.headers.set("X-Cache-Profile", sfnProfile);
@@ -3131,6 +3139,7 @@ export function createDecoWorkerEntry(
 
       // Cache MISS — fetch origin with the body we already read
       recordCacheMetric(false, sfnProfile, "MISS", "edge");
+      const sfnStartedAt = Date.now();
       const origin = await serverEntry.fetch(originClone, env, ctx);
 
       // Only cache responses explicitly marked as cacheable by the handler
@@ -3168,7 +3177,7 @@ export function createDecoWorkerEntry(
           const ttl = sfnEdge.fresh + Math.max(sfnEdge.swr, sfnEdge.sie);
           const toStore = origin.clone();
           toStore.headers.set("Cache-Control", `public, max-age=${ttl}`);
-          toStore.headers.set("X-Deco-Stored-At", String(Date.now()));
+          toStore.headers.set("X-Deco-Stored-At", String(sfnStartedAt));
           toStore.headers.delete("CDN-Cache-Control");
           toStore.headers.delete("X-Deco-Cacheable");
           ctx.waitUntil(
@@ -3188,7 +3197,7 @@ export function createDecoWorkerEntry(
 
       const resp = new Response(origin.body, origin);
       resp.headers.delete("X-Deco-Cacheable");
-      const hdrs = cacheHeaders(sfnProfile);
+      const hdrs = cacheHeadersUntilDateBoundary(sfnProfile);
       for (const [k, v] of Object.entries(hdrs)) resp.headers.set(k, v);
       resp.headers.set("X-Cache", "MISS");
       resp.headers.set("X-Cache-Profile", sfnProfile);
@@ -3234,7 +3243,7 @@ export function createDecoWorkerEntry(
 
       // Set cache headers from the detected profile so the response
       // is explicit about cacheability (avoids ambiguous empty header).
-      const hdrsNc = cacheHeaders(profile);
+      const hdrsNc = cacheHeadersUntilDateBoundary(profile);
       for (const [k, v] of Object.entries(hdrsNc)) resp.headers.set(k, v);
 
       const reason = request.method !== "GET" ? `method:${request.method}` : "bypass-path";
@@ -3280,7 +3289,7 @@ export function createDecoWorkerEntry(
       extra?: Record<string, string>,
     ): Response {
       const out = new Response(resp.body, resp);
-      const hdrs = cacheHeaders(profile);
+      const hdrs = cacheHeadersUntilDateBoundary(profile);
       for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
 
       // CDN-Cache-Control: controls Cloudflare's automatic CDN layer
@@ -3339,13 +3348,17 @@ export function createDecoWorkerEntry(
     // Helper: store a response in Cache API with the full retention window.
     // Callers own the tracking decision: a response is storable iff it was
     // rendered from the clean URL this `cacheKey` represents.
-    function storeInCache(resp: Response): Promise<unknown> | undefined {
+    //
+    // `renderedAt` is when the render STARTED: its matchers saw that instant, so
+    // a render straddling a date-matcher boundary is aged (and recognized as
+    // pre-boundary by `dateBoundaryCrossed`) from before it.
+    function storeInCache(resp: Response, renderedAt: number): Promise<unknown> | undefined {
       if (!cache) return;
       try {
         const storageTtl = edgeConfig.fresh + Math.max(edgeConfig.swr, edgeConfig.sie);
         const toStore = resp.clone();
         toStore.headers.set("Cache-Control", `public, max-age=${storageTtl}`);
-        toStore.headers.set("X-Deco-Stored-At", String(Date.now()));
+        toStore.headers.set("X-Deco-Stored-At", String(renderedAt));
         toStore.headers.delete("CDN-Cache-Control");
         const stored = withTracing(
           "deco.cache.store",
@@ -3400,6 +3413,7 @@ export function createDecoWorkerEntry(
 
     // Helper: background revalidation (fetch origin, store result)
     function revalidateInBackground(release: () => void) {
+      const startedAt = Date.now();
       ctx.waitUntil(
         Promise.resolve(serverEntry.fetch(revalidationRequest(), env, ctx))
           .then((origin) => {
@@ -3413,7 +3427,7 @@ export function createDecoWorkerEntry(
                 const cleanOrigin = origin.headers.has("set-cookie")
                   ? stripSafeCookiesForCache(origin, safeCookieSet)
                   : origin;
-                return storeInCache(cleanOrigin);
+                return storeInCache(cleanOrigin, startedAt);
               }
             }
           })
@@ -3438,9 +3452,14 @@ export function createDecoWorkerEntry(
       }
     }
 
-    if (cached && edgeConfig.isPublic && edgeConfig.fresh > 0) {
-      const storedAtStr = cached.headers.get("X-Deco-Stored-At");
-      const storedAt = storedAtStr ? Number(storedAtStr) : 0;
+    // A copy rendered before a date-matcher boundary that has since passed may
+    // show a variant that is no longer live (a campaign that ended at 23:59), so
+    // it is neither fresh nor stale: MISS. It still backs stale-if-error below —
+    // the old campaign beats an error page. See dateBoundaries.ts.
+    const cachedStoredAt = Number(cached?.headers.get("X-Deco-Stored-At") || "0");
+    const boundaryCrossed = cachedStoredAt > 0 && dateBoundaryCrossed(cachedStoredAt, Date.now());
+    if (cached && edgeConfig.isPublic && edgeConfig.fresh > 0 && !boundaryCrossed) {
+      const storedAt = cachedStoredAt;
       const ageMs = storedAt > 0 ? Date.now() - storedAt : Infinity;
       const ageSec = ageMs / 1000;
 
@@ -3472,6 +3491,7 @@ export function createDecoWorkerEntry(
 
     // Cache MISS or past SWR window — fetch from origin
     recordCacheMetric(false, profile, "MISS", "edge");
+    const renderStartedAt = Date.now();
     let origin: Response;
     try {
       origin = await serverEntry.fetch(request, env, ctx);
@@ -3600,12 +3620,11 @@ export function createDecoWorkerEntry(
       stampEdgeCacheStore("skipped:tracking");
     } else {
       stampEdgeCacheStore(cache ? "put" : "skipped:no-cache");
-      storeInCache(cacheOrigin);
+      storeInCache(cacheOrigin, renderStartedAt);
     }
-    return dressResponse(
-      origin,
-      "MISS",
-      skipStoreTracking ? { "X-Cache-Store": "skipped-tracking" } : undefined,
-    );
+    const missExtra: Record<string, string> = {};
+    if (skipStoreTracking) missExtra["X-Cache-Store"] = "skipped-tracking";
+    if (boundaryCrossed) missExtra["X-Cache-Reason"] = "date-boundary";
+    return dressResponse(origin, "MISS", Object.keys(missExtra).length ? missExtra : undefined);
   }
 }

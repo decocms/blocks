@@ -19,6 +19,14 @@ export {
   revisionKey,
   snapshotKey,
 } from "./blockSource";
+export {
+  capAtNextDateBoundary,
+  collectDateBoundaries,
+  DATE_MATCHER_KEY,
+  dateBoundaryCrossed,
+  decofileDateBoundaries,
+  nextDateBoundary,
+} from "./dateBoundaries";
 export type { DeferredTrigger } from "./deferredTrigger";
 export {
   DEFAULT_DEFERRED_ROOT_MARGIN,

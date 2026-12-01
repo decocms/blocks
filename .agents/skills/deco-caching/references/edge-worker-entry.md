@@ -88,3 +88,14 @@ The active version is exposed on HTML responses (not `/_serverFn` ones) via the 
 ```bash
 curl -sI https://www.example.com/ | grep -i x-cache-version
 ```
+
+## Date-matcher boundaries
+
+Each `start`/`end` of a `website/matchers/date.ts` in the decofile is a boundary: after it the same request can resolve to another variant. Caches holding matcher output stop there instead of running their TTL (`@decocms/blocks/cms` `dateBoundaries.ts`; boundaries memoized per decofile object):
+
+- **Edge HTML and `/_serverFn`**: a copy whose `X-Deco-Stored-At` is before a boundary that has since passed is a MISS (`X-Cache-Reason: date-boundary`), neither fresh nor STALE-HIT; it still backs stale-if-error. `X-Deco-Stored-At` is when the render *started*, so a render straddling the boundary is recognized as pre-boundary.
+- **Browser**: near a boundary, `max-age` / `stale-while-revalidate` are cut to end at it (`cacheHeadersUntilDateBoundary`).
+- **Site globals, resolved layouts, layout loader output** (5 min each): `expiresAt` capped right after the next boundary (`capAtNextDateBoundary`, given the time the resolution started).
+
+Measured before this, on a production store: a `site.global` tip bar scheduled for 23:59 flipped at ~00:15 on desktop (5 min site-globals cache + 900 s of `static` edge freshness). The boundary set is the whole decofile (1–4 boundaries/day on that store), so each boundary costs at most one extra render per cached entry. `website/matchers/cron.ts` is not covered.
+

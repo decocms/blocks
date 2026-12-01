@@ -54,6 +54,7 @@ function publishSlot<T>(
 }
 
 import { withTracing } from "../sdk/observability";
+import { capAtNextDateBoundary } from "./dateBoundaries";
 import type { ResolvedSection } from "./resolve";
 import { buildSectionLoaderContext, type SectionLoaderContext } from "./sectionLoaderContext";
 
@@ -395,15 +396,12 @@ async function getCachedLayout(cacheKey: string): Promise<ResolvedSection | null
   return entry.section;
 }
 
-function setCachedLayout(cacheKey: string, section: ResolvedSection): void {
-  layoutCache.set(
-    cacheKey,
-    {
-      section,
-      expiresAt: Date.now() + LAYOUT_CACHE_TTL,
-    },
-    Date.now() + LAYOUT_CACHE_TTL,
-  );
+function setCachedLayout(cacheKey: string, section: ResolvedSection, loadedAt: number): void {
+  // The key is the component and device, not the props: when a date matcher
+  // flips the props this section receives, only expiry replaces the entry. So
+  // it dies right after the next date-matcher boundary (see dateBoundaries.ts).
+  const expiresAt = capAtNextDateBoundary(Date.now() + LAYOUT_CACHE_TTL, loadedAt);
+  layoutCache.set(cacheKey, { section, expiresAt }, expiresAt);
 }
 
 /**
@@ -438,10 +436,11 @@ async function resolveLayoutSection(
 
   const promise = withInflightTimeout(
     (async () => {
+      const loadedAt = Date.now();
       const enrichedProps = await loader(section.props as Record<string, unknown>, request);
       const { index: _idx, ...sectionWithoutIndex } = section;
       const enriched = { ...sectionWithoutIndex, props: enrichedProps };
-      setCachedLayout(key, enriched);
+      setCachedLayout(key, enriched, loadedAt);
       return withIndex(enriched);
     })(),
     `layoutSection ${key}`,

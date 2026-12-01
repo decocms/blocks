@@ -89,6 +89,7 @@ function computeRevision(blocks: Record<string, unknown>): string {
 export function setBlocks(blocks: Record<string, unknown>, knownRevision?: string) {
   // A caller may hand back the same object after mutating it in place.
   pageIndexCache.delete(blocks);
+  (G.__deco.dateBoundaryCache as WeakMap<object, number[]> | undefined)?.delete(blocks);
   blockData = blocks;
   revision = knownRevision ?? computeRevision(blocks);
 
@@ -212,6 +213,20 @@ export function loadBlocks(): Record<string, unknown> {
   }
   const draft = getRequestDraftOverride();
   if (draft) return applyDraftSnapshot(blockData, draft);
+  return blockData;
+}
+
+/**
+ * The published decofile, without any request overlay (admin preview, draft).
+ * For per-decofile memos whose result goes into SHARED caches: an overlay
+ * builds a new object on every `loadBlocks()` call, and its requests are never
+ * stored for other visitors anyway.
+ */
+export function loadPublishedBlocks(): Record<string, unknown> {
+  if (G.__deco.blockData && G.__deco.blockData !== blockData) {
+    blockData = G.__deco.blockData;
+    revision = G.__deco.revision ?? null;
+  }
   return blockData;
 }
 
