@@ -20,6 +20,7 @@ import {
   FETCH_CACHE_INFLIGHT_BACKSTOP_MS,
   FETCH_CACHE_MAX_ENTRIES,
   FETCH_CACHE_STALE_IF_ERROR_MS,
+  FETCH_CACHE_STALE_WHILE_REVALIDATE_MS,
 } from "./constants";
 
 export type FetchCacheOptions = SharedFetchCacheOptions;
@@ -29,6 +30,7 @@ const cache = createFetchCache({
   maxEntries: FETCH_CACHE_MAX_ENTRIES,
   freshTtlMs: FETCH_CACHE_FRESH_TTL_MS,
   staleIfErrorMs: FETCH_CACHE_STALE_IF_ERROR_MS,
+  staleWhileRevalidateMs: FETCH_CACHE_STALE_WHILE_REVALIDATE_MS,
   inflightBackstopMs: FETCH_CACHE_INFLIGHT_BACKSTOP_MS,
 });
 

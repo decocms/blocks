@@ -129,7 +129,135 @@ describe("createFetchCache — behavior", () => {
 
     expect(statuses()).toEqual(["MISS", "MISS"]);
   });
+});
 
+// The SWR window is not the stale-if-error window. With one window for both,
+// the first read of a key nobody touched for hours got an answer up to the SIE
+// window old (24 h for VTEX) on a healthy origin: a promotion that ended at
+// midnight kept its price on the storefront in the morning.
+describe("createFetchCache — past the SWR window", () => {
+  const SWR = { ...KNOBS, staleWhileRevalidateMs: 2000 }; // fresh 1 s, SWR 2 s, SIE 10 s
+
+  function upstream(...answers: Array<() => Promise<Response>>) {
+    let calls = 0;
+    const doFetch = () => {
+      const answer = answers[Math.min(calls, answers.length - 1)]!;
+      calls++;
+      return answer();
+    };
+    return { doFetch, calls: () => calls };
+  }
+
+  it("a healthy origin answers in the foreground, not the old entry", async () => {
+    vi.useFakeTimers();
+    const cache = createFetchCache({ provider: "vtex", ...SWR });
+    const vtex = upstream(
+      () => Promise.resolve(jsonResponse({ price: 405 })),
+      () => Promise.resolve(jsonResponse({ price: 899 })),
+    );
+
+    await cache.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 2000 + 1); // past fresh + SWR, inside SIE
+
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 899 });
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 899 }); // stored
+    expect(vtex.calls()).toBe(2);
+    expect(statuses()).toEqual(["MISS", "MISS", "HIT"]);
+  });
+
+  it("inside the SWR window the old entry is still served at once", async () => {
+    vi.useFakeTimers();
+    const cache = createFetchCache({ provider: "vtex", ...SWR });
+    const vtex = upstream(
+      () => Promise.resolve(jsonResponse({ price: 405 })),
+      () => Promise.resolve(jsonResponse({ price: 899 })),
+    );
+
+    await cache.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 2000 - 1);
+
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 405 });
+    await vi.runAllTimersAsync();
+    expect(statuses()).toEqual(["MISS", "STALE-HIT"]);
+  });
+
+  it.each([
+    ["throws", () => Promise.reject(new Error("network"))],
+    ["answers 5xx", () => Promise.resolve(jsonResponse({}, 503))],
+    ["answers 429", () => Promise.resolve(jsonResponse({}, 429))],
+  ])("falls back to the last-good entry when the origin %s", async (_, failing) => {
+    vi.useFakeTimers();
+    const cache = createFetchCache({ provider: "vtex", ...SWR });
+    const vtex = upstream(() => Promise.resolve(jsonResponse({ price: 405 })), failing);
+
+    await cache.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 2000 + 1);
+
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 405 });
+    // The last-good entry is kept, not replaced by the error.
+    expect(await cache.fetchWithCache("k", vtex.doFetch)).toEqual({ price: 405 });
+    expect(statuses()).toEqual(["MISS", "STALE-ERROR", "STALE-ERROR"]);
+  });
+
+  it("joiners of a revalidation fall back too", async () => {
+    vi.useFakeTimers();
+    const cache = createFetchCache({ provider: "vtex", ...SWR });
+    let fail!: (e: Error) => void;
+    const vtex = upstream(
+      () => Promise.resolve(jsonResponse({ price: 405 })),
+      () => new Promise<Response>((_, reject) => (fail = reject)),
+    );
+
+    await cache.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 2000 + 1);
+
+    const owner = cache.fetchWithCache("k", vtex.doFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    const joiner = cache.fetchWithCache("k", vtex.doFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    fail(new Error("network"));
+
+    expect(await owner).toEqual({ price: 405 });
+    expect(await joiner).toEqual({ price: 405 });
+    expect(vtex.calls()).toBe(2);
+  });
+
+  it("defaults the SWR window to the success TTL and never exceeds the SIE window", async () => {
+    vi.useFakeTimers();
+    const vtex = upstream(() => Promise.resolve(jsonResponse({ v: 1 })));
+
+    const byDefault = createFetchCache({ provider: "default", ...KNOBS }); // SWR = 1 s
+    await byDefault.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 1000 + 1);
+    await byDefault.fetchWithCache("k", vtex.doFetch);
+
+    const clamped = createFetchCache({
+      provider: "clamped",
+      ...KNOBS,
+      staleWhileRevalidateMs: 60_000, // above SIE: clamped to 10 s
+    });
+    await clamped.fetchWithCache("k", vtex.doFetch);
+    vi.setSystemTime(Date.now() + 1000 + 10_000 + 1);
+    await clamped.fetchWithCache("k", vtex.doFetch);
+
+    expect(statuses()).toEqual(["MISS", "MISS", "MISS", "MISS"]);
+  });
+
+  it("a per-call swrMs overrides the instance window", async () => {
+    vi.useFakeTimers();
+    const cache = createFetchCache({ provider: "vtex", ...SWR });
+    const vtex = upstream(() => Promise.resolve(jsonResponse({ v: 1 })));
+
+    await cache.fetchWithCache("k", vtex.doFetch, { swrMs: 5000 });
+    vi.setSystemTime(Date.now() + 1000 + 4000);
+    await cache.fetchWithCache("k", vtex.doFetch, { swrMs: 5000 });
+    await vi.runAllTimersAsync();
+
+    expect(statuses()).toEqual(["MISS", "STALE-HIT"]);
+  });
+});
+
+describe("createFetchCache — providers", () => {
   it("isolates providers — distinct instances never share entries", async () => {
     const vtex = createFetchCache({ provider: "vtex", ...KNOBS });
     const magento = createFetchCache({ provider: "magento", ...KNOBS });
