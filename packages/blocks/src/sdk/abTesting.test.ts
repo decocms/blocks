@@ -400,3 +400,147 @@ describe("tagBucket — ratio fingerprint", () => {
     expect(res.headers.get("set-cookie")).toContain(`Max-Age=${60 * 60 * 24 * 365}`);
   });
 });
+
+describe("split version — a new test starts clean at a ratio an earlier test used", () => {
+  const IP = "203.0.113.7";
+  const requestWith = (cookie?: string) =>
+    new Request(`https://${REAL_HOST}/`, {
+      headers: { "cf-connecting-ip": IP, ...(cookie ? { cookie } : {}) },
+    });
+  // What the IP hash gives at 50/50; the cookies below claim the other bucket.
+  const drawn = getStableBucket(requestWith(), 0.5, makeUrl("/"), undefined, "dez26");
+  const other = drawn === "worker" ? "fallback" : "worker";
+
+  it("does not honor a cookie from an earlier run with the same ratio", () => {
+    // October ran at 50/50 without a version; December goes back to 50/50 as "dez26".
+    expect(
+      getStableBucket(
+        requestWith(`_deco_bucket=${other}:50`),
+        0.5,
+        makeUrl("/"),
+        undefined,
+        "dez26",
+      ),
+    ).toBe(drawn);
+  });
+
+  it("does not honor a cookie written under another version", () => {
+    expect(
+      getStableBucket(
+        requestWith(`_deco_bucket=${other}:50:out26`),
+        0.5,
+        makeUrl("/"),
+        undefined,
+        "dez26",
+      ),
+    ).toBe(drawn);
+  });
+
+  it("honors a cookie written under the current ratio and version", () => {
+    expect(
+      getStableBucket(
+        requestWith(`_deco_bucket=${other}:50:dez26`),
+        0.5,
+        makeUrl("/"),
+        undefined,
+        "dez26",
+      ),
+    ).toBe(other);
+  });
+
+  it("without a version in KV, a versioned cookie is re-evaluated", () => {
+    expect(getStableBucket(requestWith(`_deco_bucket=${other}:50:dez26`), 0.5, makeUrl("/"))).toBe(
+      drawn,
+    );
+  });
+
+  it("without a version, the unversioned cookies already issued keep working", () => {
+    expect(getStableBucket(requestWith(`_deco_bucket=${other}:50`), 0.5, makeUrl("/"))).toBe(other);
+  });
+
+  it("ignores a version that cannot go into a cookie value, as if unset", () => {
+    expect(
+      getStableBucket(
+        requestWith(`_deco_bucket=${other}:50`),
+        0.5,
+        makeUrl("/"),
+        undefined,
+        "dez 26;",
+      ),
+    ).toBe(other);
+  });
+
+  it("does not parse a cookie with extra segments or a bad version", () => {
+    expect(
+      getStableBucket(
+        requestWith(`_deco_bucket=${other}:50:dez26:x`),
+        0.5,
+        makeUrl("/"),
+        undefined,
+        "dez26",
+      ),
+    ).toBe(drawn);
+    expect(getStableBucket(requestWith(`_deco_bucket=${other}:50:`), 0.5, makeUrl("/"))).toBe(
+      drawn,
+    );
+  });
+
+  it("tagBucket writes the version into the cookie", () => {
+    const res = tagBucket(
+      new Response("ok"),
+      "worker",
+      REAL_HOST,
+      requestWith(),
+      0.5,
+      undefined,
+      undefined,
+      "dez26",
+    );
+    expect(res.headers.get("set-cookie")).toContain("_deco_bucket=worker:50:dez26");
+  });
+
+  it("tagBucket rewrites a same-ratio cookie from an earlier run", () => {
+    const res = tagBucket(
+      new Response("ok"),
+      "worker",
+      REAL_HOST,
+      requestWith("_deco_bucket=worker:50"),
+      0.5,
+      undefined,
+      undefined,
+      "dez26",
+    );
+    expect(res.headers.get("set-cookie")).toContain("_deco_bucket=worker:50:dez26");
+  });
+
+  it("tagBucket leaves a cookie of the current run alone", () => {
+    const res = tagBucket(
+      new Response("ok"),
+      "worker",
+      REAL_HOST,
+      requestWith("_deco_bucket=worker:50:dez26"),
+      0.5,
+      undefined,
+      undefined,
+      "dez26",
+    );
+    expect(res.headers.get("set-cookie")).toBeNull();
+  });
+
+  it("withABTesting reads the version from the site config in KV", async () => {
+    const kv = makeFakeKv({
+      workerName: "test",
+      fallbackOrigin: FALLBACK_HOST,
+      abTest: { ratio: 1, version: "dez26" }, // ratio 1 → always worker
+    });
+    const handler: WorkerHandler = { fetch: vi.fn(async () => new Response("worker")) };
+    const wrapped = withABTesting(handler, { kvBinding: "KV" });
+    const res = await wrapped.fetch(
+      requestWith("_deco_bucket=worker:100"),
+      { KV: kv } as unknown as Record<string, unknown>,
+      makeCtx(),
+    );
+    expect(res.headers.get("x-deco-bucket")).toBe("worker");
+    expect(res.headers.get("set-cookie")).toContain("_deco_bucket=worker:100:dez26");
+  });
+});
