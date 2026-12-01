@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RequestContext } from "../sdk/requestContext";
 import {
   capAtNextDateBoundary,
   collectDateBoundaries,
@@ -55,7 +56,7 @@ describe("collectDateBoundaries", () => {
   });
 });
 
-describe("boundary arithmetic (strict matcher semantics: old state holds AT b)", () => {
+describe("boundary arithmetic (b itself is ambiguous: strict and inclusive matchers disagree)", () => {
   const b = [1_000, 5_000];
 
   it("nextDateBoundary is the first boundary at or after the instant", () => {
@@ -65,16 +66,19 @@ describe("boundary arithmetic (strict matcher semantics: old state holds AT b)",
     expect(nextDateBoundary(5_001, b)).toBeUndefined();
   });
 
-  it("dateBoundaryCrossed: a boundary in [since, now)", () => {
-    expect(dateBoundaryCrossed(900, 1_000, b)).toBe(false);
-    expect(dateBoundaryCrossed(900, 1_001, b)).toBe(true);
+  it("dateBoundaryCrossed: a boundary in [since, now]", () => {
+    expect(dateBoundaryCrossed(900, 999, b)).toBe(false);
+    expect(dateBoundaryCrossed(900, 1_000, b)).toBe(true);
     expect(dateBoundaryCrossed(1_000, 1_001, b)).toBe(true);
+    expect(dateBoundaryCrossed(1_000, 1_000, b)).toBe(true);
     expect(dateBoundaryCrossed(1_001, 4_999, b)).toBe(false);
     expect(dateBoundaryCrossed(6_000, 9_999, b)).toBe(false);
   });
 
-  it("capAtNextDateBoundary ends the entry right after the next boundary", () => {
-    expect(capAtNextDateBoundary(10_000, 0, b)).toBe(1_001);
+  it("capAtNextDateBoundary ends the entry before the next boundary", () => {
+    expect(capAtNextDateBoundary(10_000, 0, b)).toBe(999);
+    // Computed AT a boundary: already expired, so cache stores refuse it.
+    expect(capAtNextDateBoundary(10_000, 1_000, b)).toBe(999);
     expect(capAtNextDateBoundary(500, 0, b)).toBe(500);
     expect(capAtNextDateBoundary(10_000, 6_000, b)).toBe(10_000);
   });
@@ -140,8 +144,33 @@ describe("layout caches stop at the next date boundary", () => {
     expect(await tipBar()).toBe("cyber monday");
     vi.setSystemTime(T0 + 30_000);
     expect(await tipBar()).toBe("cyber monday"); // still cached, still right
-    vi.setSystemTime(ms(BOUNDARY) + 1_000);
+    vi.setSystemTime(ms(BOUNDARY) - 1);
+    expect(await tipBar()).toBe("cyber monday");
+    // 1 ms past `end` (at `end` itself the strict and inclusive matchers differ).
+    vi.setSystemTime(ms(BOUNDARY) + 1);
     expect(await tipBar()).toBe("bazar"); // was "cyber monday" for up to 5 min
+  });
+
+  it("layout loader output is dated from the request's start, not the loader's", async () => {
+    // The props were matcher-resolved early in a request that began before the
+    // boundary; the loader itself only starts after it. Dating the entry from
+    // the loader's start would keep the pre-boundary variant for the full TTL.
+    const NAV = "site/sections/BoundaryNav.tsx";
+    setBlocks({ campaign: date(undefined, BOUNDARY) });
+    const loader = vi.fn(async (props: Record<string, unknown>) => props);
+    registerSectionLoader(NAV, loader);
+    registerLayoutSections([NAV]);
+    const section = (msg: string) => ({ component: NAV, props: { msg }, key: NAV, index: 0 });
+
+    vi.setSystemTime(ms(BOUNDARY) - 10);
+    await RequestContext.run(new Request("https://store.test/"), async () => {
+      vi.setSystemTime(ms(BOUNDARY) + 5); // loader starts after the boundary
+      await runSingleSectionLoader(section("old"), new Request("https://store.test/"));
+    });
+
+    vi.setSystemTime(ms(BOUNDARY) + 1_000);
+    const next = await runSingleSectionLoader(section("new"), new Request("https://store.test/"));
+    expect((next.props as Record<string, unknown>).msg).toBe("new");
   });
 
   it("layout loader output (keyed by component, not props) is not reused across the boundary", async () => {
@@ -159,7 +188,7 @@ describe("layout caches stop at the next date boundary", () => {
     expect(loader).toHaveBeenCalledTimes(1);
     expect((before.props as Record<string, unknown>).msg).toBe("old");
 
-    vi.setSystemTime(ms(BOUNDARY) + 1_000);
+    vi.setSystemTime(ms(BOUNDARY) + 1);
     const after = await runSingleSectionLoader(section("new"), req());
     expect(loader).toHaveBeenCalledTimes(2);
     expect((after.props as Record<string, unknown>).msg).toBe("new");

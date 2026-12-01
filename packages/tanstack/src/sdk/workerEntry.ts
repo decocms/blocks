@@ -100,7 +100,11 @@ import { reconfigureAppsOnce } from "@decocms/blocks-admin/apps/autoconfig";
 import { buildHtmlShell } from "@decocms/blocks-admin/sdk/htmlShell";
 import { getAppMiddleware } from "@decocms/blocks-admin/sdk/setupApps";
 import { CSEG_BAG_KEY, CSEG_PARAM, segmentToken } from "./cdnSegment";
-import { cacheHeadersUntilDateBoundary } from "./dateBoundaryCache";
+import {
+  cacheHeadersUntilDateBoundary,
+  cdnCacheControlUntilDateBoundary,
+  secondsUntilDateBoundary,
+} from "./dateBoundaryCache";
 import {
   applyDraftCookieAndHeaders,
   bindRequestDraft,
@@ -3074,7 +3078,7 @@ export function createDecoWorkerEntry(
         if (ageSec < sfnEdge.fresh) {
           recordCacheMetric(true, sfnProfile, "HIT", "edge");
           const out = new Response(sfnCached.body, sfnCached);
-          const hdrs = cacheHeadersUntilDateBoundary(sfnProfile);
+          const hdrs = cacheHeadersUntilDateBoundary(sfnProfile, sfnStoredAt);
           for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
           out.headers.set("X-Cache", "HIT");
           out.headers.set("X-Cache-Profile", sfnProfile);
@@ -3122,7 +3126,7 @@ export function createDecoWorkerEntry(
               })().finally(release),
             );
           const out = new Response(sfnCached.body, sfnCached);
-          const hdrs = cacheHeadersUntilDateBoundary(sfnProfile);
+          const hdrs = cacheHeadersUntilDateBoundary(sfnProfile, sfnStoredAt);
           for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
           out.headers.set("X-Cache", "STALE-HIT");
           out.headers.set("X-Cache-Profile", sfnProfile);
@@ -3197,10 +3201,11 @@ export function createDecoWorkerEntry(
 
       const resp = new Response(origin.body, origin);
       resp.headers.delete("X-Deco-Cacheable");
-      const hdrs = cacheHeadersUntilDateBoundary(sfnProfile);
+      const hdrs = cacheHeadersUntilDateBoundary(sfnProfile, sfnStartedAt);
       for (const [k, v] of Object.entries(hdrs)) resp.headers.set(k, v);
       resp.headers.set("X-Cache", "MISS");
       resp.headers.set("X-Cache-Profile", sfnProfile);
+      if (sfnCrossed) resp.headers.set("X-Cache-Reason", "date-boundary");
       // Same label the HTML path emits, so the documented probe works on a
       // deferred section too.
       if (sfnCarriesTracking) resp.headers.set("X-Cache-Store", "skipped-tracking");
@@ -3283,18 +3288,24 @@ export function createDecoWorkerEntry(
     stampEdgeCacheKey(request, env, "html", profile, cacheKey.url, segment);
 
     // Helper: dress a response with proper client-facing headers
+    //
+    // `contentAt` is when the body was rendered (the render start for a MISS,
+    // `X-Deco-Stored-At` for a cached copy): downstream caches are cut at the
+    // next date-matcher boundary after it, so a STALE-ERROR copy from before a
+    // boundary, or a render that straddled one, gets no browser/CDN window.
     function dressResponse(
       resp: Response,
       xCache: string,
-      extra?: Record<string, string>,
+      extra: Record<string, string> | undefined,
+      contentAt: number,
     ): Response {
       const out = new Response(resp.body, resp);
-      const hdrs = cacheHeadersUntilDateBoundary(profile);
+      const hdrs = cacheHeadersUntilDateBoundary(profile, contentAt);
       for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
 
       // CDN-Cache-Control: controls Cloudflare's automatic CDN layer
       // (separate from Cache API which the worker manages directly).
-      const cdnPublic = `public, max-age=${edgeConfig.fresh}`;
+      const cdnPublic = cdnCacheControlUntilDateBoundary(edgeConfig.fresh, contentAt);
       const cdnCacheable = edgeConfig.isPublic && edgeConfig.fresh > 0;
 
       if (cdnCacheControlOpt === "serverfn-segment") {
@@ -3330,7 +3341,15 @@ export function createDecoWorkerEntry(
         }
       } else if (typeof cdnCacheControlOpt === "function") {
         const val = cdnCacheControlOpt(profile);
-        out.headers.set("CDN-Cache-Control", val ?? "no-store");
+        // The site's TTL, cut at the next date-matcher boundary like ours.
+        const secs = secondsUntilDateBoundary(contentAt);
+        const bounded =
+          val && secs !== Number.POSITIVE_INFINITY
+            ? secs === 0
+              ? "no-store"
+              : val.replace(/max-age=(\d+)/i, (_, n) => `max-age=${Math.min(Number(n), secs)}`)
+            : val;
+        out.headers.set("CDN-Cache-Control", bounded ?? "no-store");
       } else {
         out.headers.set("CDN-Cache-Control", "no-store");
       }
@@ -3458,6 +3477,9 @@ export function createDecoWorkerEntry(
     // the old campaign beats an error page. See dateBoundaries.ts.
     const cachedStoredAt = Number(cached?.headers.get("X-Deco-Stored-At") || "0");
     const boundaryCrossed = cachedStoredAt > 0 && dateBoundaryCrossed(cachedStoredAt, Date.now());
+    // When the cached body was rendered; a copy without the stamp (older
+    // format) is dated "now" rather than given no downstream window at all.
+    const cachedContentAt = cachedStoredAt > 0 ? cachedStoredAt : Date.now();
     if (cached && edgeConfig.isPublic && edgeConfig.fresh > 0 && !boundaryCrossed) {
       const storedAt = cachedStoredAt;
       const ageMs = storedAt > 0 ? Date.now() - storedAt : Infinity;
@@ -3466,15 +3488,18 @@ export function createDecoWorkerEntry(
       if (ageSec < edgeConfig.fresh) {
         // FRESH HIT — serve immediately
         recordCacheMetric(true, profile, "HIT", "edge");
-        return dressResponse(cached, "HIT");
+        return dressResponse(cached, "HIT", undefined, cachedContentAt);
       }
 
       if (ageSec < edgeConfig.fresh + edgeConfig.swr) {
         // STALE-HIT within SWR window — serve stale, revalidate in background
         recordCacheMetric(true, profile, "STALE-HIT", "edge");
-        const stale = dressResponse(cached, "STALE-HIT", {
-          "X-Cache-Age": String(Math.round(ageSec)),
-        });
+        const stale = dressResponse(
+          cached,
+          "STALE-HIT",
+          { "X-Cache-Age": String(Math.round(ageSec)) },
+          cachedContentAt,
+        );
         const release = claimRevalidation(cacheKey.url);
         // Already refreshing in this isolate: serve stale and leave it be.
         if (!release) return stale;
@@ -3506,9 +3531,14 @@ export function createDecoWorkerEntry(
             `[edge-cache] Origin threw, serving stale (age=${Math.round(ageSec)}s, sie=${edgeConfig.sie}s)`,
           );
           recordCacheMetric(true, profile, "STALE-ERROR", "edge");
-          return dressResponse(cached, "STALE-ERROR", {
-            "X-Cache-Age": String(Math.round(ageSec)),
-          });
+          return dressResponse(
+            cached,
+            "STALE-ERROR",
+            {
+              "X-Cache-Age": String(Math.round(ageSec)),
+            },
+            cachedContentAt,
+          );
         }
       }
       throw err;
@@ -3527,10 +3557,15 @@ export function createDecoWorkerEntry(
               `[edge-cache] Origin ${origin.status}, serving stale (age=${Math.round(ageSec)}s)`,
             );
             recordCacheMetric(true, profile, "STALE-ERROR", "edge");
-            return dressResponse(cached, "STALE-ERROR", {
-              "X-Cache-Age": String(Math.round(ageSec)),
-              "X-Cache-Origin-Status": String(origin.status),
-            });
+            return dressResponse(
+              cached,
+              "STALE-ERROR",
+              {
+                "X-Cache-Age": String(Math.round(ageSec)),
+                "X-Cache-Origin-Status": String(origin.status),
+              },
+              cachedContentAt,
+            );
           }
         }
       }
@@ -3575,10 +3610,15 @@ export function createDecoWorkerEntry(
             `[edge-cache] Origin degraded, serving stale (age=${Math.round(ageSec)}s, sie=${edgeConfig.sie}s)`,
           );
           recordCacheMetric(true, profile, "STALE-ERROR", "edge");
-          return dressResponse(cached, "STALE-ERROR", {
-            "X-Cache-Age": String(Math.round(ageSec)),
-            "X-Cache-Reason": "degraded",
-          });
+          return dressResponse(
+            cached,
+            "STALE-ERROR",
+            {
+              "X-Cache-Age": String(Math.round(ageSec)),
+              "X-Cache-Reason": "degraded",
+            },
+            cachedContentAt,
+          );
         }
       }
       // Cold cache — serve the degraded page but never persist it.
@@ -3625,6 +3665,11 @@ export function createDecoWorkerEntry(
     const missExtra: Record<string, string> = {};
     if (skipStoreTracking) missExtra["X-Cache-Store"] = "skipped-tracking";
     if (boundaryCrossed) missExtra["X-Cache-Reason"] = "date-boundary";
-    return dressResponse(origin, "MISS", Object.keys(missExtra).length ? missExtra : undefined);
+    return dressResponse(
+      origin,
+      "MISS",
+      Object.keys(missExtra).length ? missExtra : undefined,
+      renderStartedAt,
+    );
   }
 }

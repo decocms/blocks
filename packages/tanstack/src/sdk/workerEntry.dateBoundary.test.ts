@@ -4,7 +4,11 @@ import { setBlocks } from "@decocms/blocks/cms";
 import { clearLoaderCache } from "@decocms/blocks/sdk/cachedLoader";
 import { type CacheKVNamespace, createKVCacheStorage } from "@decocms/blocks/sdk/cacheStorage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cacheHeadersUntilDateBoundary, clampCacheControl } from "./dateBoundaryCache";
+import {
+  cacheHeadersUntilDateBoundary,
+  cdnCacheControlUntilDateBoundary,
+  clampCacheControl,
+} from "./dateBoundaryCache";
 import { createDecoWorkerEntry } from "./workerEntry";
 
 // A campaign scheduled for 23:59 must flip at 23:59. Measured on a production
@@ -179,21 +183,20 @@ describe("clampCacheControl", () => {
   const HOME =
     "public, max-age=120, s-maxage=900, stale-while-revalidate=1800, stale-if-error=7200";
 
-  it("leaves the header alone when the window fits before the boundary", () => {
-    expect(clampCacheControl(HOME, 5_000)).toBeNull();
-    expect(clampCacheControl(HOME, 1_920)).toBeNull();
+  it("leaves the header alone when the whole browser window fits before the boundary", () => {
+    expect(clampCacheControl(HOME, 8_000)).toBeNull();
+    expect(clampCacheControl(HOME, 7_320)).toBeNull();
   });
 
-  it("shortens stale-while-revalidate, then max-age, to end at the boundary", () => {
+  it("shortens stale-if-error / stale-while-revalidate, then max-age, to end at the boundary", () => {
+    expect(clampCacheControl(HOME, 5_000)).toBe(
+      "public, max-age=120, s-maxage=900, stale-while-revalidate=1800, stale-if-error=4880",
+    );
     expect(clampCacheControl(HOME, 600)).toBe(
-      "public, max-age=120, s-maxage=900, stale-while-revalidate=480, stale-if-error=7200",
+      "public, max-age=120, s-maxage=900, stale-while-revalidate=480, stale-if-error=480",
     );
-    expect(clampCacheControl(HOME, 60)).toBe(
-      "public, max-age=60, s-maxage=900, stale-if-error=7200",
-    );
-    expect(clampCacheControl(HOME, -3)).toBe(
-      "public, max-age=0, s-maxage=900, stale-if-error=7200",
-    );
+    expect(clampCacheControl(HOME, 60)).toBe("public, max-age=60, s-maxage=900");
+    expect(clampCacheControl(HOME, -3)).toBe("public, max-age=0, s-maxage=900");
   });
 
   it("ignores private or max-age-less headers", () => {
@@ -201,13 +204,94 @@ describe("clampCacheControl", () => {
     expect(clampCacheControl("public, s-maxage=60", 10)).toBeNull();
   });
 
-  it("cacheHeadersUntilDateBoundary: profile headers untouched without a boundary ahead", () => {
+  it("cacheHeadersUntilDateBoundary counts from when the content was rendered", () => {
     const now = Date.parse("2026-12-01T00:00:00Z");
-    expect(cacheHeadersUntilDateBoundary("static", now, [])["Cache-Control"]).toContain(
-      "max-age=120",
+    const cc = (contentAt: number, b: number[]) =>
+      cacheHeadersUntilDateBoundary("static", contentAt, now, b)["Cache-Control"];
+    expect(cc(now, [])).toContain("max-age=120");
+    expect(cc(now, [now + 60_000])).toContain("max-age=60");
+    // Rendered before a boundary already reached: no browser window at all.
+    expect(cc(now - 5_000, [now - 1_000])).toBe("public, max-age=0, s-maxage=900");
+  });
+
+  it("cdnCacheControlUntilDateBoundary: TTL cut at the boundary, no-store once past it", () => {
+    const now = Date.parse("2026-12-01T00:00:00Z");
+    expect(cdnCacheControlUntilDateBoundary(120, now, now, [])).toBe("public, max-age=120");
+    expect(cdnCacheControlUntilDateBoundary(120, now, now, [now + 45_000])).toBe(
+      "public, max-age=45",
     );
-    expect(cacheHeadersUntilDateBoundary("static", now, [now + 60_000])["Cache-Control"]).toContain(
-      "max-age=60",
+    expect(cdnCacheControlUntilDateBoundary(120, now - 5_000, now, [now - 1_000])).toBe("no-store");
+  });
+});
+
+describe("downstream windows of what the worker serves", () => {
+  it("a STALE-ERROR copy from before a passed boundary gets no browser window", async () => {
+    const bindings = env();
+    let fail = false;
+    const o = {
+      fetch: vi.fn(async () =>
+        fail
+          ? new Response("down", { status: 503 })
+          : new Response("<html>old</html>", { headers: { "content-type": "text/html" } }),
+      ),
+    };
+    const worker = createDecoWorkerEntry(o, options);
+    await worker.fetch(page("/produtos"), bindings, ctx);
+    await flush();
+
+    fail = true;
+    clockOffsetMs = BOUNDARY_IN_MS + 1_000;
+    const res = await worker.fetch(page("/produtos"), bindings, ctx);
+    expect(res.headers.get("X-Cache")).toBe("STALE-ERROR");
+    expect(res.headers.get("Cache-Control")).toMatch(/max-age=0\b/);
+    expect(res.headers.get("Cache-Control")).not.toContain("stale-while-revalidate");
+  });
+
+  it("a MISS whose render straddled the boundary gets no browser window", async () => {
+    const straddling = {
+      fetch: vi.fn(async () => {
+        clockOffsetMs = BOUNDARY_IN_MS + 500;
+        return new Response("<html>old variant</html>", {
+          headers: { "content-type": "text/html" },
+        });
+      }),
+    };
+    clockOffsetMs = BOUNDARY_IN_MS - 500;
+    const worker = createDecoWorkerEntry(straddling, options);
+    const res = await worker.fetch(page("/produtos"), env(), ctx);
+    expect(res.headers.get("Cache-Control")).toMatch(/max-age=0\b/);
+  });
+
+  it("a site CDN TTL is cut at the boundary too", async () => {
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: vi.fn(
+          async () => new Response("<html>x</html>", { headers: { "content-type": "text/html" } }),
+        ),
+      },
+      { ...options, cdnCacheControl: () => "public, max-age=600" },
     );
+    const res = await worker.fetch(page("/produtos"), env(), ctx);
+    const m = /max-age=(\d+)/.exec(res.headers.get("CDN-Cache-Control") ?? "");
+    expect(Number(m?.[1])).toBeLessThanOrEqual(60);
+  });
+
+  it("a server-function MISS after the boundary says why", async () => {
+    const o = {
+      fetch: vi.fn(
+        async () =>
+          new Response("section", {
+            headers: { "content-type": "application/json", "X-Deco-Cacheable": "true" },
+          }),
+      ),
+    };
+    const bindings = env();
+    const worker = createDecoWorkerEntry(o, options);
+    await worker.fetch(post(), bindings, ctx);
+    await flush();
+    clockOffsetMs = BOUNDARY_IN_MS + 1_000;
+    const res = await worker.fetch(post(), bindings, ctx);
+    expect(res.headers.get("X-Cache")).toBe("MISS");
+    expect(res.headers.get("X-Cache-Reason")).toBe("date-boundary");
   });
 });

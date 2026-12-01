@@ -23,8 +23,12 @@
  * 1–4 per day). Computed once per decofile object (WeakMap, like the page
  * index) — ~25 ms warm / ~120 ms cold on an 18 MB decofile.
  *
- * Boundaries use the matcher's strict semantics (`now > start`, `now < end`):
- * at exactly `b` the old state still holds, from `b + 1` the new one does.
+ * Two date matchers ship: `matchers/builtins.ts` is strict (`now > start`,
+ * `now < end`) and the fallback in `cms/resolve.ts` is inclusive (`now >= start`,
+ * `now <= end`), so at exactly `b` the variant depends on which one the site
+ * registered. Everything here treats `b` itself as ambiguous: an entry computed
+ * before `b` is gone by `b - 1`, and a copy rendered at or before `b` counts as
+ * crossed once `now` reaches `b`.
  */
 import { loadPublishedBlocks } from "./loader";
 
@@ -101,8 +105,8 @@ function firstAtOrAfter(boundaries: number[], at: number): number {
 }
 
 /**
- * The first boundary at or after `at`: state observed at `at` holds until that
- * instant (inclusive) and changes right after it. `undefined` = never changes.
+ * The first boundary at or after `at`: the variant observed at `at` may change
+ * AT that instant. `undefined` = never changes.
  */
 export function nextDateBoundary(
   at: number,
@@ -112,9 +116,9 @@ export function nextDateBoundary(
 }
 
 /**
- * Whether a boundary passed between `since` (when a copy was rendered) and
- * `now`: some `b` with `since <= b < now`. Such a copy may show a variant that
- * is no longer live, so it must not be served as fresh or stale.
+ * Whether a boundary has been reached since `since` (when a copy was
+ * rendered): some `b` with `since <= b <= now`. Such a copy may show a variant
+ * that is no longer live, so it must not be served as fresh or stale.
  */
 export function dateBoundaryCrossed(
   since: number,
@@ -122,12 +126,12 @@ export function dateBoundaryCrossed(
   boundaries: number[] = decofileDateBoundaries(),
 ): boolean {
   const b = nextDateBoundary(since, boundaries);
-  return b !== undefined && b < now;
+  return b !== undefined && b <= now;
 }
 
 /**
- * Clamp a cache entry's `expiresAt` so the entry, computed at `now`, dies right
- * after the next boundary. Pass the time resolution STARTED as `now`: a
+ * Clamp a cache entry's `expiresAt` so the entry, computed at `now`, is gone
+ * BEFORE the next boundary. Pass the time resolution STARTED as `now`: a
  * resolution that straddles a boundary then gets an `expiresAt` already in the
  * past, and cache stores refuse those.
  */
@@ -137,5 +141,5 @@ export function capAtNextDateBoundary(
   boundaries: number[] = decofileDateBoundaries(),
 ): number {
   const b = nextDateBoundary(now, boundaries);
-  return b === undefined ? expiresAt : Math.min(expiresAt, b + 1);
+  return b === undefined ? expiresAt : Math.min(expiresAt, b - 1);
 }

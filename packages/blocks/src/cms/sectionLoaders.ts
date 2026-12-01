@@ -436,7 +436,10 @@ async function resolveLayoutSection(
 
   const promise = withInflightTimeout(
     (async () => {
-      const loadedAt = Date.now();
+      // The props were matcher-resolved BEFORE this loader runs, at some point
+      // after the request began: date the entry from the request's start, which
+      // is never later than that resolution.
+      const loadedAt = RequestContext.current?.startedAt ?? Date.now();
       const enrichedProps = await loader(section.props as Record<string, unknown>, request);
       const { index: _idx, ...sectionWithoutIndex } = section;
       const enriched = { ...sectionWithoutIndex, props: enrichedProps };
