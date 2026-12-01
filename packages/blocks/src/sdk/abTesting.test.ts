@@ -556,7 +556,13 @@ describe("split version — a non-string version in KV is ignored, as if unset",
 
   it("getStableBucket honors the unversioned cookie when the version is a number", () => {
     expect(
-      getStableBucket(requestWith(`_deco_bucket=${other}:50`), 0.5, makeUrl("/"), undefined, 2026 as unknown as string),
+      getStableBucket(
+        requestWith(`_deco_bucket=${other}:50`),
+        0.5,
+        makeUrl("/"),
+        undefined,
+        2026 as unknown as string,
+      ),
     ).toBe(other);
   });
 
