@@ -424,6 +424,26 @@ describe("drafts", () => {
     expect(seen.map((p) => p.url.search)).toEqual([""]);
   });
 
+  it("the cookie route answers 204 with the link's cookie, rendering no page", async () => {
+    const { get, entry } = setup();
+    const res = await get(`/deco/_draft?__draft=${encodeURIComponent(POINTER)}`);
+    expect(res.status).toBe(204);
+    expect(entry.served).toHaveLength(0);
+    expect(res.headers.get("cache-control")).toBe("max-age=0, no-cache, must-revalidate");
+    expect(res.headers.get("cdn-cache-control")).toBe("no-store");
+    expect(res.headers.get("set-cookie")).toBe(
+      `__deco_draft=${encodeURIComponent(POINTER)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  });
+
+  it("the cookie route without a link sets nothing", async () => {
+    const { get, entry } = setup();
+    const res = await get("/deco/_draft");
+    expect(res.status).toBe(204);
+    expect(entry.served).toHaveLength(0);
+    expect(res.headers.has("set-cookie")).toBe(false);
+  });
+
   it("a draft keeps the origin's Vary and adds Cookie", async () => {
     const { get } = setup({}, () => html("x", { vary: "Accept-Encoding" }));
     const res = await get(draftUrl);

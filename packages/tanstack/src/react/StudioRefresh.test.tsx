@@ -76,7 +76,7 @@ describe("StudioRefresh", () => {
     const next = `${window.location.origin}/shoes?__draft=b`;
     await slot()!(next);
     expect(calls).toEqual([
-      `fetch ${next}`,
+      `fetch ${window.location.origin}/deco/_draft?__draft=b`,
       "navigate /shoes?__draft=b",
       "invalidate __root__,/shoes",
     ]);
@@ -85,6 +85,22 @@ describe("StudioRefresh", () => {
       replace: true,
       resetScroll: false,
     });
+  });
+
+  it("a worker without the cookie route (404): the page itself sets the cookie", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(`fetch ${String(input)}`);
+      return String(input).includes("/deco/_draft")
+        ? new Response("", { status: 404 })
+        : new Response("<html></html>");
+    }) as typeof fetch;
+    const next = `${window.location.origin}/shoes?__draft=b`;
+    await slot()!(next);
+    expect(calls.slice(0, 3)).toEqual([
+      `fetch ${window.location.origin}/deco/_draft?__draft=b`,
+      `fetch ${next}`,
+      "navigate /shoes?__draft=b",
+    ]);
   });
 
   it("a moved draft pointer the loaders depend on: the navigation's load is the only one", async () => {

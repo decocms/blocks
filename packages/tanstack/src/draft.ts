@@ -64,3 +64,13 @@ export function draftResponseHeaders(
     "X-Robots-Tag": "noindex, nofollow",
   };
 }
+
+/**
+ * The worker's draft-cookie route: a GET with a Studio link (`?__draft=`)
+ * answers 204 with the cookie a page under that link would set, without
+ * rendering a page. `StudioRefresh` calls it before a client navigation to a
+ * moved draft pointer (the loaders' server-function calls carry the cookie,
+ * not the page's query), instead of rendering the whole draft page once only
+ * for its cookie.
+ */
+export const DRAFT_SYNC_PATH = "/deco/_draft";

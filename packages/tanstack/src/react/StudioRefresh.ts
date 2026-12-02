@@ -7,8 +7,9 @@
  * and resolves once the page shows their data.
  *
  * A new URL of the page (a save moved the draft pointer in `?__draft=`) first
- * goes to the worker as a document request, only for its draft cookie: the
- * loaders' server-function calls carry the cookie, not the page's query. Then
+ * goes to the worker's cookie route (`DRAFT_SYNC_PATH`, no page rendered),
+ * only for its draft cookie: the loaders' server-function calls carry the
+ * cookie, not the page's query. Then
  * the router moves to the URL. A route whose loader deps include `__draft`
  * loads again on that move; only the matches it didn't load are invalidated,
  * so the page renders the save once.
@@ -26,6 +27,7 @@
  */
 import { useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
+import { DRAFT_SYNC_PATH } from "../draft.ts";
 import { STUDIO_PAGE_REFRESH } from "../studio.ts";
 
 type StudioPageRefresh = (url: string) => Promise<void>;
@@ -52,6 +54,26 @@ function keepScroll(router: Router) {
   };
 }
 
+const request = (url: string) =>
+  fetch(url, { headers: { accept: "text/html" }, credentials: "same-origin", cache: "no-store" });
+
+/**
+ * Stores `target`'s draft cookie: the worker's cookie route with the link's
+ * query (no page rendered), or the page itself from a worker without the
+ * route (a 404).
+ */
+async function syncDraftCookie(target: URL): Promise<void> {
+  const sync = new URL(DRAFT_SYNC_PATH, target);
+  sync.search = target.search;
+  let res = await request(sync.href);
+  await res.body?.cancel();
+  if (res.status === 404) {
+    res = await request(target.href);
+    await res.body?.cancel();
+  }
+  if (!res.ok) throw new Error(`The page answered ${res.status}`);
+}
+
 export function StudioRefresh(): null {
   const router = useRouter();
 
@@ -64,13 +86,7 @@ export function StudioRefresh(): null {
       }
       let loadedSince: number | null = null;
       if (target.href !== location.href) {
-        const res = await fetch(target.href, {
-          headers: { accept: "text/html" },
-          credentials: "same-origin",
-          cache: "no-store",
-        });
-        await res.body?.cancel();
-        if (!res.ok) throw new Error(`The page answered ${res.status}`);
+        await syncDraftCookie(target);
         loadedSince = Date.now();
         await router.navigate({
           href: `${target.pathname}${target.search}${target.hash}`,
