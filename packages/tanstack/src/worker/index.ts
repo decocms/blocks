@@ -51,7 +51,12 @@ import { recordServerRequest } from "@decocms/blocks/metrics";
 import { reportError } from "@decocms/blocks/telemetry";
 import { runInScope } from "@decocms/tanstack/scope";
 import { ASSIGNMENTS_HEADER, serializeAssignments } from "../assignments.ts";
-import { draftResponseHeaders, RELEASE_CHECK_HEADER, VERSION_HEADER } from "../draft.ts";
+import {
+  DRAFT_SYNC_PATH,
+  draftResponseHeaders,
+  RELEASE_CHECK_HEADER,
+  VERSION_HEADER,
+} from "../draft.ts";
 import { PAGE_STATUS_HEADER } from "../shared.ts";
 import { studioOrigins } from "../studio.ts";
 import { VISITOR_HEADER } from "../visitor.ts";
@@ -443,6 +448,15 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
             "Content-Type": "text/plain",
             "Cache-Control": PRIVATE_NO_CACHE,
           },
+        }),
+      };
+    }
+    // The draft cookie alone (`serve` adds it, as to any page): no render.
+    if (url.pathname === DRAFT_SYNC_PATH && readOnly) {
+      return {
+        response: new Response(null, {
+          status: 204,
+          headers: { "Cache-Control": PRIVATE_NO_CACHE },
         }),
       };
     }
