@@ -91,8 +91,10 @@ export class ContentStore {
     site?: string,
   ) {
     this.#source = source;
+    this.#site = site ?? (isHostedSource(source) ? source.site : undefined);
+    // ponytail: a store with bundled content knows no site, so it can't tell
+    // its own draft from another site's; binding it needs a site id option.
     this.#draftHosts = draftHosts;
-    this.#site = site;
   }
 
   /** Whether the source can change while the process runs (hosted, or a loader with `update()`). */

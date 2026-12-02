@@ -624,6 +624,16 @@ describe("draft previews", () => {
     expect(api.requests.map((r) => r.url).filter((url) => url.includes("/drafts/"))).toEqual([]);
   });
 
+  it("DP-6c: content from remoteLoader binds drafts to the loader's site", async () => {
+    const api = await deliveryApi();
+    const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
+    const viaLoader = cmsOf({ content: remote() });
+    expect(await titleOf(viaLoader.forDraft(pointer))).toBe("Draft");
+    resetForTests();
+    const otherLoader = cmsOf({ content: remoteLoader(undefined, { site: "other" }) as Loader });
+    expect(await failed(otherLoader.forDraft(pointer))).toEqual(FAILED);
+  });
+
   it("DP-6: createCMS({ preview: { draftHosts } }) replaces the default list; no environment variable does; content can't widen it", async () => {
     const api = await deliveryApi();
     const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
@@ -677,7 +687,7 @@ describe("draft previews", () => {
       `https://local.studio.decocms.com:4000${folder}`,
       `https://delivery.decocms.com${folder}`,
     ]);
-    // Other hosts under .decocms.com aren't draft hosts: some serve tenant code.
+    // Only delivery.decocms.com among deco's public hosts.
     urls.length = 0;
     for (const host of ["studio.decocms.com", "x.preview.decocms.com"]) {
       expect(await failed(cms.forDraft(`${host}${folder}@v1`))).toEqual(FAILED);

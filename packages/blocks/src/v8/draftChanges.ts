@@ -48,6 +48,9 @@ const DRAFT_INDEX = "index.json";
 /** What a draft holds for one name: the whole block, or its deletion. */
 export type DraftState = { operation: "set"; data: JsonObject } | { operation: "delete" };
 
+/** Where Studio writes drafts. */
+export const DELIVERY_DRAFT_HOST = "delivery.decocms.com";
+
 /**
  * The domains a draft pointer's host may fall under, the defaults v7 shipped.
  * Deco operates every one of them, so the defaults add no SSRF surface. An
@@ -61,8 +64,7 @@ export const DEFAULT_DRAFT_HOSTS: readonly string[] = [
   "localhost",
   "127.0.0.1",
   ".localhost",
-  // Not `.decocms.com`: other hosts under it serve tenant code.
-  "delivery.decocms.com",
+  DELIVERY_DRAFT_HOST,
 ];
 
 /** `/sites/<site>/drafts/<slug>/index.json`, capturing `<site>`. */
