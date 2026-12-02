@@ -43,7 +43,8 @@ export interface DraftPointer {
 
 /** Lowercase DNS hostname. A single label is allowed — exact-host domain
  * entries (`localhost`, `local.studio.decocms.com`) can admit it. */
-const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const HOST_RE =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 const PORT_RE = /^[0-9]{1,5}$/;
 const VERSION_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Rooted path with an optional query; conservative charset, no `@`/`#`/space. */
@@ -55,7 +56,9 @@ const PATH_RE = /^\/[A-Za-z0-9/_.%~=&?-]*$/;
  * charset nor a signed token may contain one, so a stray `@` fails validation
  * rather than being half-read).
  */
-export function parseDraftPointer(raw: string | null | undefined): DraftPointer | null {
+export function parseDraftPointer(
+  raw: string | null | undefined,
+): DraftPointer | null {
   if (!raw) return null;
   const at = raw.lastIndexOf("@");
   if (at <= 0 || at === raw.length - 1) return null;
@@ -154,7 +157,9 @@ export function previewApiOriginForHost(
   // are http; local.studio.decocms.com is the native app's TLS dev origin
   // (locally-trusted cert), so it — like every public domain — is https.
   const insecure =
-    domain === "localhost" || domain === "127.0.0.1" || domain.endsWith(".localhost");
+    domain === "localhost" ||
+    domain === "127.0.0.1" ||
+    domain.endsWith(".localhost");
   return `${insecure ? "http" : "https"}://${host}${port === undefined ? "" : `:${port}`}`;
 }
 
@@ -252,7 +257,9 @@ export function isDraftHostAllowed(
   env?: Record<string, string | undefined>,
 ): boolean {
   if (!host) return false;
-  return readAllowedHosts(envOrProcess(env)).includes(host.trim().toLowerCase());
+  return readAllowedHosts(envOrProcess(env)).includes(
+    host.trim().toLowerCase(),
+  );
 }
 
 /**
@@ -264,7 +271,9 @@ export function isDraftHostAllowed(
  * forces it back to fully inert. The per-request host match happens later, in
  * `isDraftHostAllowed`.
  */
-export function isDraftPreviewEnabled(env?: Record<string, string | undefined>): boolean {
+export function isDraftPreviewEnabled(
+  env?: Record<string, string | undefined>,
+): boolean {
   return readAllowedHosts(envOrProcess(env)).length > 0;
 }
 
@@ -273,7 +282,8 @@ function envOrProcess(
 ): Record<string, string | undefined> {
   return (
     env ??
-    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ??
+    (globalThis as { process?: { env?: Record<string, string | undefined> } })
+      .process?.env ??
     {}
   );
 }
@@ -313,7 +323,8 @@ export interface ResolveDraftOptions {
 /** Studio's hosted decofile API. Its 2xx proves a Studio-signed draft token. */
 const STUDIO_API_HOSTS = ["studio.decocms.com", "studio-stg.decocms.com"];
 /** `/api/<org>/decofile/<virtualMcpId>/<branch>?…token=…` */
-const STUDIO_DECOFILE_PATH_RE = /^\/api\/[^/?]+\/decofile\/[^/?]+\/[^/?]+\?(?:[^#]*&)?token=[^&]+/;
+const STUDIO_DECOFILE_PATH_RE =
+  /^\/api\/[^/?]+\/decofile\/[^/?]+\/[^/?]+\?(?:[^#]*&)?token=[^&]+/;
 /** Studio sets it to the `site` the fetch names, once the token's org owns it. */
 const DRAFT_SITE_HEADER = "x-deco-draft-site";
 
@@ -330,7 +341,10 @@ const isLocalApiHost = (host: string): boolean =>
  */
 function isStudioDraftGrant(pointer: DraftPointer): boolean {
   if (!STUDIO_DECOFILE_PATH_RE.test(pointer.path)) return false;
-  return STUDIO_API_HOSTS.includes(pointer.host) || isLocalApiHost(pointer.host.split(":")[0]);
+  return (
+    STUDIO_API_HOSTS.includes(pointer.host) ||
+    isLocalApiHost(pointer.host.split(":")[0])
+  );
 }
 
 /**
@@ -424,7 +438,10 @@ export const DRAFT_COOKIE_NAME = "__deco_draft";
 export const DRAFT_QUERY_PARAM = "__draft";
 
 /** Read one cookie value out of a raw `Cookie:` header. */
-function readCookieValue(cookieHeader: string | null | undefined, name: string): string | null {
+function readCookieValue(
+  cookieHeader: string | null | undefined,
+  name: string,
+): string | null {
   if (!cookieHeader) return null;
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
@@ -478,7 +495,8 @@ export async function resolveDraftForRequest(
   if (!isDraftPreviewEnabled(env)) return null;
   const pointer = draftPointerFromRequest(request);
   if (!pointer) return null;
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const host =
+    request.headers.get("x-forwarded-host") ?? request.headers.get("host");
   if (!isDraftHostAllowed(host, env)) return null;
   return resolveDraftDecofile({ pointer, env, fetchImpl: options.fetchImpl });
 }
@@ -509,6 +527,9 @@ export function setDraftOverrideGetter(getter: DraftOverrideGetter): void {
 }
 
 /** The current request's draft blocks, if a binding registered one. */
-export function getRequestDraftOverride(): Record<string, unknown> | null | undefined {
+export function getRequestDraftOverride():
+  | Record<string, unknown>
+  | null
+  | undefined {
   return GG.__decoDraftOverrideGetter?.();
 }
