@@ -102,7 +102,11 @@ class CMSInstance {
   constructor(config: CMSConfig, interval: number) {
     this.config = config;
     this.#interval = interval;
-    this.#store = new ContentStore(contentOf(config), parseDraftHosts(config.preview));
+    this.#store = new ContentStore(
+      contentOf(config),
+      parseDraftHosts(config.preview),
+      config.site || undefined,
+    );
     this.fingerprint = fingerprintOf(config, interval);
     this.#codeHosts = parseCodeHosts(config.preview);
     this.#caps = { telemetry: telemetryDefaults(config.telemetry) };
