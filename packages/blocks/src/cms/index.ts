@@ -68,7 +68,7 @@ export {
   withBlocksOverride,
   withDraftBlocks,
 } from "./loader";
-export { pageContentKey } from "./pageContentKey";
+export { globalContentKey, pageContentKey, registerGlobalBlocks } from "./pageContentKey";
 export type {
   OnBeforeResolveProps,
   SectionModule,

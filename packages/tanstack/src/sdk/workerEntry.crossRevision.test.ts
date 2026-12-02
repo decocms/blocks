@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { setBlocks } from "@decocms/blocks/cms";
+import { loadBlocks, registerGlobalBlocks, setBlocks } from "@decocms/blocks/cms";
 import { clearLoaderCache, createCachedLoader } from "@decocms/blocks/sdk/cachedLoader";
 import { type CacheKVNamespace, createKVCacheStorage } from "@decocms/blocks/sdk/cacheStorage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -233,5 +233,152 @@ describe("response cache across CMS publishes", () => {
     publish({ banner: "b2" });
     await (await worker.fetch(page("/busca"), bindings, ctx)).text();
     expect(calls).toHaveBeenCalledTimes(1);
+  });
+
+  it("a GET server function (SPA navigation data) takes its page's key", async () => {
+    const worker = createDecoWorkerEntry(origin(), options);
+    const bindings = env();
+    const nav = () =>
+      worker.fetch(
+        new Request(
+          `https://shop.test/_serverFn/loadCmsPage?payload=${encodeURIComponent(
+            JSON.stringify({ data: { path: "/natal" } }),
+          )}`,
+        ),
+        bindings,
+        ctx,
+      );
+    await (await nav()).text();
+    await flush();
+
+    publish({ shelf: "s2" }); // not on /natal
+    expect((await nav()).headers.get("X-Cache")).toBe("HIT");
+    await flush();
+
+    publish({ shelf: "s2", banner: "b2" }); // on /natal
+    const res = await nav();
+    expect(res.headers.get("X-Cache")).toBe("MISS");
+    expect(await res.text()).toBe("html /_serverFn/loadCmsPage @ rev-3");
+  });
+
+  it("a background revalidation a publish overtakes doesn't store the old body", async () => {
+    let release = () => {};
+    const rendering = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = () => {};
+    const renderStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let calls = 0;
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async (request: Request) => {
+          calls++;
+          const body = `html ${new URL(request.url).pathname} @ rev-${publishes}`;
+          if (calls === 2) {
+            started();
+            await rendering; // the background refresh read the old content, then waits
+          }
+          return new Response(body, { headers: { "content-type": "text/html" } });
+        },
+      },
+      options,
+    );
+    const bindings = env();
+    await warm(worker, bindings, ["/natal"]);
+
+    clockOffsetMs = 200_000; // past fresh, inside SWR: served stale, refreshed in background
+    expect(await status(worker, bindings, "/natal")).toBe("STALE-HIT html /natal @ rev-1");
+    await renderStarted;
+    publish({ banner: "b2" });
+    release();
+    await flush();
+
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-2");
+  });
+
+  it("a cached loader runs again when an app's config changes, not on a page edit", async () => {
+    const calls = vi.fn(async (props: { q: string }) => ({ q: props.q, at: publishes }));
+    const loader = createCachedLoader("test/config-dependent", calls, {
+      policy: "stale-while-revalidate",
+      maxAge: 60_000,
+    });
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async () =>
+          new Response(JSON.stringify(await loader({ q: "vestido" })), {
+            headers: { "content-type": "text/html" },
+          }),
+      },
+      options,
+    );
+    const bindings = env();
+    const run = async () => {
+      await (await worker.fetch(page("/busca"), bindings, ctx)).text();
+      await flush();
+      clearLoaderCache(); // only the shared storage remains, as in a new isolate
+    };
+    await run();
+    publish({ banner: "b2" });
+    await run();
+    expect(calls).toHaveBeenCalledTimes(1);
+
+    publish({ banner: "b2", app: "other-sales-channel" }); // the VTEX app block
+    await run();
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it("kill switch: DECO_RESPONSE_CACHE_KEY=revision keys pages and loaders on the revision", async () => {
+    const calls = vi.fn(async (props: { q: string }) => ({ q: props.q }));
+    const loader = createCachedLoader("test/kill-switch", calls, {
+      policy: "stale-while-revalidate",
+      maxAge: 60_000,
+    });
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async (request: Request) => {
+          await loader({ q: "x" });
+          return new Response(`html ${new URL(request.url).pathname} @ rev-${publishes}`, {
+            headers: { "content-type": "text/html" },
+          });
+        },
+      },
+      options,
+    );
+    const bindings = { ...env(), DECO_RESPONSE_CACHE_KEY: "revision" };
+    await warm(worker, bindings, ["/", "/natal"]);
+    clearLoaderCache();
+
+    publish({ banner: "b2" }); // only /natal uses Banner, but the switch keys on the revision
+    expect(await status(worker, bindings, "/")).toBe("MISS html / @ rev-2");
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  // Last: `registerGlobalBlocks` is process-wide.
+  it("a block site code reads by name is global once registered", async () => {
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async (request: Request) => {
+          // /natal reads the Shelf by name; only / and /produtos reference it.
+          const shelf = (loadBlocks().Shelf as { title: string }).title;
+          return new Response(`html ${new URL(request.url).pathname} shelf=${shelf}`, {
+            headers: { "content-type": "text/html" },
+          });
+        },
+      },
+      options,
+    );
+    const bindings = env();
+    await warm(worker, bindings, ["/natal"]);
+    publish({ shelf: "s2" });
+    // Unregistered, the read is invisible to the key: /natal keeps the old shelf.
+    expect(await status(worker, bindings, "/natal")).toBe("HIT html /natal shelf=s1");
+
+    registerGlobalBlocks(["Shelf"]);
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal shelf=s2");
+    await flush();
+    publish({ shelf: "s3" });
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal shelf=s3");
   });
 });

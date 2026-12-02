@@ -32,6 +32,7 @@ import {
   isBot,
   loadBlocks,
   type MatcherContext,
+  globalContentKey,
   onChange,
   pageContentKey,
   resolveDecoPage,
@@ -1318,6 +1319,9 @@ function afterBodySent(
   return new Response(readable, resp);
 }
 
+/** Kill switch for the content keys (see `keyedOnRevision`). */
+const RESPONSE_CACHE_KEY_ENV = "DECO_RESPONSE_CACHE_KEY";
+
 /**
  * Creates a Cloudflare Worker fetch handler that wraps a TanStack Start
  * server entry with intelligent edge caching.
@@ -2134,6 +2138,10 @@ export function createDecoWorkerEntry(
     if (!storage) return null;
     const origin = new URL(request.url).origin;
     const build = getBuildHash(env);
+    // Kill switch: every page keyed on the whole revision, as before.
+    if (keyedOnRevision(env)) {
+      return createResponseCache(storage, JSON.stringify([origin, build, getRevision()]));
+    }
     // Each entry is keyed on the content of the page it renders, not on the
     // whole CMS revision: a publish re-renders the pages it changed, on their
     // next request and with the new content, and the others stay cached
@@ -2161,13 +2169,26 @@ export function createDecoWorkerEntry(
       put: async (key: Request, response: Response): Promise<ResponseCachePutResult> => {
         const cache = forKey(key);
         if (responseContentKey(key) !== contentKeyFor(key)) {
-          await response.body?.cancel().catch(() => {});
+          // Not awaited: the body is often one branch of a tee, whose cancel
+          // settles only once the other branch is done too.
+          void response.body?.cancel().catch(() => {});
           return "skipped:content-changed";
         }
         return cache.put(key, response);
       },
       delete: (key: Request) => forKey(key).delete(key),
     };
+  }
+
+  /**
+   * `DECO_RESPONSE_CACHE_KEY=revision`: the kill switch. The response cache keys
+   * every page on the whole CMS revision and the loaders take the revision too,
+   * as before the content keys. Set it in the Cloudflare dashboard to roll back
+   * without a deploy.
+   */
+  function keyedOnRevision(env: Record<string, unknown>): boolean {
+    const raw = env[RESPONSE_CACHE_KEY_ENV];
+    return typeof raw === "string" && raw.trim().toLowerCase() === "revision";
   }
 
   /**
@@ -2662,9 +2683,14 @@ export function createDecoWorkerEntry(
         dataScope: preserveData
           ? scopeFor(`data:${(env.DECO_DATA_CACHE_PURGE as string) ?? ""}:${kvDataVersion}`, null)
           : undefined,
-        // Loader results carry their props in the key: a publish that doesn't
-        // change them leaves the result valid, so they skip the revision.
-        loaderScope: scopeFor(getBuildHash(env), null),
+        // Loader results carry their props in the key, so a page edit leaves them
+        // valid: they are keyed on the global part of the decofile instead of the
+        // revision, which still runs them again when an app's config changes
+        // (read by the loader's setup, not its props). The kill switch puts the
+        // revision back.
+        loaderScope: keyedOnRevision(env)
+          ? undefined
+          : scopeFor(getBuildHash(env), globalContentKey()),
         waitUntil: (work) => ctx.waitUntil(work),
       });
     }

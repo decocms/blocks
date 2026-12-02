@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setBlocks, withBlocksOverride } from "./loader";
-import { pageContentKey } from "./pageContentKey";
+import { globalContentKey, pageContentKey, registerGlobalBlocks } from "./pageContentKey";
 
 const PAGE = "website/pages/Page.tsx";
 
@@ -80,5 +80,41 @@ describe("pageContentKey", () => {
     const scoped = withBlocksOverride({ Shelf: { title: "draft" } }, () => pageContentKey("/"));
     expect(scoped).toBe(`rev:r${revision}`);
     expect(pageContentKey("/")).toBe(published);
+  });
+
+  it("the global key changes with a global block, not with a page's", () => {
+    const global = globalContentKey();
+    publish({ Shelf: { __resolveType: "site/sections/Shelf.tsx", title: "s2" } });
+    expect(globalContentKey()).toBe(global);
+    publish({ Orphan: { value: 2 } });
+    expect(globalContentKey()).not.toBe(global);
+  });
+
+  it("without URLPattern, keys on the revision and warns once", () => {
+    const urlPattern = (globalThis as { URLPattern?: unknown }).URLPattern;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      delete (globalThis as { URLPattern?: unknown }).URLPattern;
+      expect(pageContentKey("/")).toBe(`rev:r${revision}`);
+      expect(pageContentKey("/vestido/p")).toBe(`rev:r${revision}`);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      (globalThis as { URLPattern?: unknown }).URLPattern = urlPattern;
+      warn.mockRestore();
+    }
+  });
+
+  // Last: `registerGlobalBlocks` is process-wide.
+  it("a registered block is global even when a page references it", () => {
+    const home = pageContentKey("/");
+    const pdp = pageContentKey("/vestido/p");
+    publish({ Shelf: { __resolveType: "site/sections/Shelf.tsx", title: "s2" } });
+    expect(pageContentKey("/vestido/p")).toBe(pdp); // the PDP doesn't reference Shelf
+
+    registerGlobalBlocks(["Shelf"]);
+    const pdpAfter = pageContentKey("/vestido/p");
+    publish({ Shelf: { __resolveType: "site/sections/Shelf.tsx", title: "s3" } });
+    expect(pageContentKey("/vestido/p")).not.toBe(pdpAfter);
+    expect(pageContentKey("/")).not.toBe(home);
   });
 });

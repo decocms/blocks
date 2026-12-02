@@ -12,22 +12,21 @@
  *   (saved sections, loaders, variants), transitively;
  * - the GLOBAL part of the decofile, which any page may read without naming it:
  *   the `site` block and everything it reaches (theme, global sections, SEO,
- *   the apps' config), and every block no page reaches (an app's config, a
- *   block site code reads by name). Changing any of those changes every page's
- *   key, as a publish did before.
+ *   the apps' config), every block no page reaches (an app's config, a block
+ *   site code reads by name), and every block the site declares global with
+ *   `registerGlobalBlocks` (and what those reach). Changing any of those
+ *   changes every page's key, as a publish did before.
  *
  * So a publish never serves an old page as fresh: a block either belongs to
- * the pages that reach it, or it is global. What this can't see is code that
- * reads a block BY NAME while that block is also reached by some page (a
- * loader that does `loadBlocks()["Promo"]` when "Promo" is also used by one
- * landing): the other pages keep its old output until their entry expires or
- * `/_cache/purge`. Such code should reach the block through a reference.
+ * the pages that reach it, or it is global. What this can't see on its own is
+ * code that reads a block BY NAME while that block is also reached by some page
+ * (a loader that does `loadBlocks()["Promo"]` when "Promo" is also used by one
+ * landing). The site declares those with `registerGlobalBlocks(["Promo"])`.
  *
  * Computed lazily per published decofile object (`setBlocks()` makes a new one)
  * and memoized, so each block is serialized at most once per revision per
  * isolate, and only when a request needs it.
  */
-import { djb2Hex } from "../sdk/djb2";
 import {
   findPageByPath,
   getAllPages,
@@ -37,22 +36,40 @@ import {
   onChange,
 } from "./loader";
 
+const G = globalThis as any;
+if (!G.__deco) G.__deco = {};
+if (!G.__deco.globalBlocks) G.__deco.globalBlocks = new Set<string>();
+if (!G.__deco.pageContentIndexes) G.__deco.pageContentIndexes = new WeakMap();
+
+/** Blocks the site reads by name: global to every page (`registerGlobalBlocks`). */
+const declaredGlobal: Set<string> = G.__deco.globalBlocks;
+
 interface Index {
   /** Block keys each page reaches, page block included. */
   closures: Map<string, Set<string>>;
   /** Saved blocks each block names directly. */
   refs: Map<string, string[]>;
-  /** Hash of the global part of the decofile. */
-  global?: string;
+  /** Hash of the global part of the decofile, and the declared set it was built with. */
+  global?: { hash: string; declared: string };
   /** Per-block content hash. */
   blockHash: Map<string, string>;
   /** Final key per page block. */
   pageKey: Map<string, string>;
 }
 
-const indexes = new WeakMap<Record<string, unknown>, Index>();
+const indexes: WeakMap<Record<string, unknown>, Index> = G.__deco.pageContentIndexes;
 // A caller may hand `setBlocks()` the same object after mutating it in place.
 onChange((blocks) => indexes.delete(blocks));
+
+/**
+ * Declare blocks that site code reads by name (`loadBlocks()["X"]`, a loader
+ * that looks a block up by key). They count as global: a change to one of them
+ * changes every page's content key, and the loaders' key, even when some page
+ * also references it. Call it in setup, before the first request.
+ */
+export function registerGlobalBlocks(keys: string[]): void {
+  for (const key of keys) declaredGlobal.add(key);
+}
 
 function indexFor(blocks: Record<string, unknown>): Index {
   let index = indexes.get(blocks);
@@ -61,6 +78,23 @@ function indexFor(blocks: Record<string, unknown>): Index {
     indexes.set(blocks, index);
   }
   return index;
+}
+
+/**
+ * cyrb53: a 53-bit non-cryptographic hash. A collision here would serve an old
+ * page as fresh, so it is wider than the 32-bit djb2 used for ETags.
+ */
+function hash53(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
 /** Saved blocks `value` names through `__resolveType`, at any depth. */
@@ -112,7 +146,7 @@ function pageClosure(index: Index, pageKey: string, blocks: Record<string, unkno
 function blockHash(index: Index, key: string, blocks: Record<string, unknown>): string {
   let hash = index.blockHash.get(key);
   if (hash === undefined) {
-    hash = djb2Hex(JSON.stringify(blocks[key]) ?? "");
+    hash = hash53(JSON.stringify(blocks[key]) ?? "");
     index.blockHash.set(key, hash);
   }
   return hash;
@@ -121,24 +155,29 @@ function blockHash(index: Index, key: string, blocks: Record<string, unknown>): 
 function hashOf(index: Index, keys: Iterable<string>, blocks: Record<string, unknown>): string {
   const parts: string[] = [];
   for (const key of keys) parts.push(`${key}:${blockHash(index, key, blocks)}`);
-  return djb2Hex(parts.sort().join("\n"));
+  return hash53(parts.sort().join("\n"));
 }
 
-/** The `site` block's reach, plus every block no page reaches. */
+/** The `site` block's reach, every block no page reaches, and the declared ones. */
 function globalHash(index: Index, blocks: Record<string, unknown>): string {
-  if (index.global !== undefined) return index.global;
+  const declared = [...declaredGlobal].sort().join("\n");
+  if (index.global?.declared === declared) return index.global.hash;
+  // A block declared after the index was built changes the global part.
+  index.pageKey.clear();
   // One walk from every page at once: a block shared by many pages is read once.
   const reachedByPages = closureOf(
     index,
     getAllPages().map(({ key }) => key),
     blocks,
   );
-  const sites = ["site", "Site"].filter((key) => Object.hasOwn(blocks, key));
-  const global = closureOf(index, sites, blocks);
+  const roots = ["site", "Site", ...declaredGlobal].filter((key) => Object.hasOwn(blocks, key));
+  const global = closureOf(index, roots, blocks);
   for (const key of Object.keys(blocks)) if (!reachedByPages.has(key)) global.add(key);
-  index.global = hashOf(index, global, blocks);
-  return index.global;
+  index.global = { hash: hashOf(index, global, blocks), declared };
+  return index.global.hash;
 }
+
+let warnedNoPageMatch = false;
 
 /**
  * The content key of the page `pathname` renders, from the published
@@ -153,16 +192,35 @@ export function pageContentKey(pathname: string): string {
   let match: ReturnType<typeof findPageByPath>;
   try {
     match = findPageByPath(pathname);
-  } catch {
+  } catch (err) {
+    // E.g. no `URLPattern` in this runtime. Keyed on the revision, every page
+    // is still correct, only colder after a publish: say so once.
+    if (!warnedNoPageMatch) {
+      warnedNoPageMatch = true;
+      console.warn("[pageContentKey] page lookup failed, keying on the revision:", err);
+    }
     return revision;
   }
   if (!match) return revision;
   const index = indexFor(blocks);
+  const global = globalHash(index, blocks);
   let key = index.pageKey.get(match.blockKey);
   if (key === undefined) {
     const own = hashOf(index, pageClosure(index, match.blockKey, blocks), blocks);
-    key = `page:${match.blockKey}:${own}:${globalHash(index, blocks)}`;
+    key = `page:${match.blockKey}:${own}:${global}`;
     index.pageKey.set(match.blockKey, key);
   }
   return key;
+}
+
+/**
+ * The content key of the global part of the decofile (see above): what the
+ * loaders are keyed on, so a change to an app's config (read by the loaders'
+ * setup, not their props) runs them again, while a page edit doesn't.
+ * The whole revision under a draft or admin override.
+ */
+export function globalContentKey(): string {
+  const blocks = loadPublishedBlocks();
+  if (loadBlocks() !== blocks) return `rev:${getRevision() ?? ""}`;
+  return `global:${globalHash(indexFor(blocks), blocks)}`;
 }

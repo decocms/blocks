@@ -51,7 +51,8 @@ instead of `scope`: same fields, but without the code version or CMS revision. O
 stores created with `createCacheStore(..., "data")` use it. An optional
 `loaderScope` keys the stores created with `createCacheStore(..., "loader")`
 (`createCachedLoader` results, cacheable section loaders): their props are in the
-key, so it leaves out the CMS revision. Bindings must not be
+key, so it takes the global part of the decofile (`globalContentKey()`) instead
+of the whole CMS revision. Bindings must not be
 assigned to a process-wide mutable variable.
 
 ## TTL and freshness
@@ -68,7 +69,9 @@ minutes after their fresh period. Layouts and site globals retain five minutes;
 deferred raw props retain two minutes.
 
 TanStack scopes data entries by origin, deployment, CMS revision and public
-segment/geo information; loader entries the same, without the CMS revision.
+segment/geo information; loader entries the same, with the global content key in
+place of the CMS revision. `DECO_RESPONSE_CACHE_KEY=revision` keys responses and
+loaders on the revision again.
 Response keys retain their URL, segment, geo and request-body variation, and
 carry the page's content key (`pageContentKey`) instead of the revision, so a CMS
 edit selects new keys only for the pages it changed (every page when it changes a
