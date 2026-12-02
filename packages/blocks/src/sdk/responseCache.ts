@@ -25,6 +25,8 @@ export type ResponseCachePutResult =
   | "stored"
   | "skipped:uncacheable"
   | "skipped:too-large"
+  /** The content the response was keyed on changed while it rendered (a CMS publish). */
+  | "skipped:content-changed"
   | "error";
 
 /** HTTP serialization belongs to the cache consumer, independent of its storage adapter. */

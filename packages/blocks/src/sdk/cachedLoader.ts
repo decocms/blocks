@@ -168,6 +168,7 @@ const cache = createCacheStore<CacheEntry>(
   Infinity,
   Infinity,
   (entry) => entry.estimatedBytes,
+  "loader",
 );
 
 // Bumped by clearLoaderCache(). A loader invocation captures this at entry and
@@ -316,7 +317,7 @@ export function createCachedLoader<TProps, TResult>(
   const cachedFn = async (props: TProps): Promise<TResult> => {
     const cacheKey = cache.key(
       `${keyVersion}::${name}::${keyFn(props)}`,
-      dataVersion === undefined ? "build" : "data",
+      dataVersion === undefined ? "loader" : "data",
     );
     // Joining another caller's flight is bounded by a timer of THIS caller's
     // request (see `joinInflight`): if the owner's request was cancelled and

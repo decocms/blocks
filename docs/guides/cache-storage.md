@@ -48,7 +48,11 @@ waitUntil })` inside `RequestContext.run`. Scope must identify the site and code
 version; include content revision and any public request variants as needed.
 An optional `dataScope` keys the build-independent data store (`fetch:*`)
 instead of `scope`: same fields, but without the code version or CMS revision. Only
-stores created with `createCacheStore(..., "data")` use it. Bindings must not be
+stores created with `createCacheStore(..., "data")` use it. An optional
+`loaderScope` keys the stores created with `createCacheStore(..., "loader")`
+(`createCachedLoader` results, cacheable section loaders): their props are in the
+key, so it takes the global part of the decofile (`globalContentKey()`) instead
+of the whole CMS revision. Bindings must not be
 assigned to a process-wide mutable variable.
 
 ## TTL and freshness
@@ -65,9 +69,13 @@ minutes after their fresh period. Layouts and site globals retain five minutes;
 deferred raw props retain two minutes.
 
 TanStack scopes data entries by origin, deployment, CMS revision and public
-segment/geo information. Existing response keys retain their URL, segment, geo and
-request-body variation. A deployment or CMS edit selects new keys; old entries
-expire by TTL. There is no distributed invalidation coordinator.
+segment/geo information; loader entries the same, with the global content key in
+place of the CMS revision. `DECO_RESPONSE_CACHE_KEY=revision` keys responses and
+loaders on the revision again.
+Response keys retain their URL, segment, geo and request-body variation, and
+carry the page's content key (`pageContentKey`) instead of the revision, so a CMS
+edit selects new keys only for the pages it changed (every page when it changes a
+global block). Opt-in `onContentChange: "stale"` (or `DECO_CACHE_ON_CONTENT_CHANGE=stale`) keys only which page it is and stamps the content on the entry: a page whose content changed is served as stale (inside the SWR window) while it re-renders in the background, never as fresh. A deployment selects new keys everywhere; old entries expire by TTL. There is no distributed invalidation coordinator.
 
 ### Keeping upstream fetch caches across deploys
 

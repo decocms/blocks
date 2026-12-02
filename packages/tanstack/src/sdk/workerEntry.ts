@@ -29,10 +29,12 @@ import {
   dateBoundaryCrossed,
   getRevision,
   getSectionOptions,
+  globalContentKey,
   isBot,
   loadBlocks,
   type MatcherContext,
   onChange,
+  pageContentKeyParts,
   resolveDecoPage,
   resolveDeferredSectionFull,
   runSectionLoaders,
@@ -422,6 +424,34 @@ export interface DecoWorkerEntryOptions {
    * ```
    */
   proxyHandler?: (request: Request, url: URL) => Promise<Response | null> | Response | null;
+
+  /**
+   * What a cached page becomes when a CMS publish changed what it renders.
+   *
+   * Each response-cache entry is tied to its page's content
+   * (`pageContentKeyParts`, `@decocms/blocks/cms`): the page's blocks, what
+   * they reach, and the global part of the decofile. A publish that doesn't
+   * touch a page leaves its entry fresh in both modes. For a page it did touch:
+   *
+   * - `"miss"` (default): the content is in the storage key, so the entry is
+   *   not found and the next request renders the new content.
+   * - `"stale"`: only the page is in the storage key and the content is
+   *   stamped on the entry. A changed page is found but never served as fresh:
+   *   STALE-HIT inside the profile's SWR window while it re-renders in the
+   *   background (the first request after the publish gets the previous copy
+   *   once), MISS past it. For a store whose publishes mostly touch a block
+   *   every page reaches (header, menu), that re-renders pages in the
+   *   background instead of on visitors' requests. A change that must show at
+   *   once still has `/_cache/purge`.
+   *
+   * Unset, it follows the `DECO_CACHE_ON_CONTENT_CHANGE` env var (`"stale"`;
+   * anything else is `"miss"`), so a site turns it on in `wrangler.jsonc` and off
+   * from the Cloudflare dashboard without a deploy. Ignored under the
+   * `DECO_RESPONSE_CACHE_KEY=revision` kill switch.
+   *
+   * @default "miss"
+   */
+  onContentChange?: "miss" | "stale";
 
   /**
    * Environment variable name holding a build version string.
@@ -1317,6 +1347,17 @@ function afterBodySent(
   return new Response(readable, resp);
 }
 
+/** Kill switch for the content keys (see `keyedOnRevision`). */
+const RESPONSE_CACHE_KEY_ENV = "DECO_RESPONSE_CACHE_KEY";
+/** A response's content key in two parts (`pageContentKeyParts`, `@decocms/blocks/cms`). */
+type ContentKeyParts = { slot: string; content: string | null };
+/** Stamped on a response-cache entry under `onContentChange: "stale"`: the content it rendered. */
+const CONTENT_HEADER = "X-Deco-Content";
+/** Set on a cached copy whose content changed since it was stored: served as stale, never fresh. */
+const CONTENT_STALE_HEADER = "X-Cache-Content-Stale";
+/** Env var choosing `onContentChange` when the option is unset. */
+const ON_CONTENT_CHANGE_ENV = "DECO_CACHE_ON_CONTENT_CHANGE";
+
 /**
  * Creates a Cloudflare Worker fetch handler that wraps a TanStack Start
  * server entry with intelligent edge caching.
@@ -1357,6 +1398,7 @@ export function createDecoWorkerEntry(
     redirects: redirectsOpt,
     previewShell: customPreviewShell,
     cacheVersionEnv = "BUILD_HASH",
+    onContentChange: onContentChangeOpt,
     dataCacheOnDeployEnv = "DECO_DATA_CACHE_ON_DEPLOY",
     securityHeaders: securityHeadersOpt,
     csp: cspOpt,
@@ -2130,12 +2172,111 @@ export function createDecoWorkerEntry(
           : undefined;
       storage = native ? createWebCacheStorage(native, new URL(request.url).origin) : null;
     }
-    return storage
-      ? createResponseCache(
-          storage,
-          JSON.stringify([new URL(request.url).origin, getBuildHash(env), getRevision()]),
-        )
-      : null;
+    if (!storage) return null;
+    const origin = new URL(request.url).origin;
+    const build = getBuildHash(env);
+    // Kill switch: every page keyed on the whole revision, as before.
+    if (keyedOnRevision(env)) {
+      return createResponseCache(storage, JSON.stringify([origin, build, getRevision()]));
+    }
+    // Each entry is keyed on the content of the page it renders, not on the
+    // whole CMS revision: a publish re-renders the pages it changed, on their
+    // next request and with the new content, and the others stay cached
+    // (`pageContentKey`, `@decocms/blocks/cms`).
+    //
+    // The content key is fixed the first time this request uses a cache key
+    // (the lookup, before the render), and the write goes under that same key.
+    // A publish that lands while the page renders (another request's poll calls
+    // `setBlocks` in this isolate) may leave the body with either content, so
+    // the write is dropped: storing it under the new key would serve the old
+    // content as fresh for the whole TTL.
+    //
+    // Under `onContentChange: "stale"` only the slot (which page) is in the
+    // storage key and the content is stamped on the entry: a publish that
+    // changed the page finds the entry flagged (`CONTENT_STALE_HEADER`), and the
+    // callers serve it as stale, never as fresh.
+    const staleOnChange = onContentChange(env) === "stale";
+    const fixed = new Map<string, ContentKeyParts>();
+    const contentKeyFor = (key: Request) => {
+      let contentKey = fixed.get(key.url);
+      if (contentKey === undefined) {
+        contentKey = responseContentKeyParts(key);
+        fixed.set(key.url, contentKey);
+      }
+      return contentKey;
+    };
+    const storageKey = ({ slot, content }: ContentKeyParts) =>
+      staleOnChange || content === null ? slot : `${slot}:${content}`;
+    const forKey = (key: Request) =>
+      createResponseCache(storage, JSON.stringify([origin, build, storageKey(contentKeyFor(key))]));
+    return {
+      match: async (key: Request): Promise<Response | undefined> => {
+        const { content } = contentKeyFor(key);
+        const hit = await forKey(key).match(key);
+        if (
+          hit &&
+          staleOnChange &&
+          content !== null &&
+          hit.headers.get(CONTENT_HEADER) !== content
+        ) {
+          hit.headers.set(CONTENT_STALE_HEADER, "content");
+        }
+        return hit;
+      },
+      put: async (key: Request, response: Response): Promise<ResponseCachePutResult> => {
+        const cache = forKey(key);
+        const atLookup = contentKeyFor(key);
+        const now = responseContentKeyParts(key);
+        if (now.slot !== atLookup.slot || now.content !== atLookup.content) {
+          // Not awaited: the body is often one branch of a tee, whose cancel
+          // settles only once the other branch is done too.
+          void response.body?.cancel().catch(() => {});
+          return "skipped:content-changed";
+        }
+        if (!staleOnChange || atLookup.content === null) return cache.put(key, response);
+        const stamped = new Response(response.body, response);
+        stamped.headers.set(CONTENT_HEADER, atLookup.content);
+        stamped.headers.delete(CONTENT_STALE_HEADER);
+        return cache.put(key, stamped);
+      },
+      delete: (key: Request) => forKey(key).delete(key),
+    };
+  }
+
+  /** `onContentChange`, or the env var when the option is unset. */
+  function onContentChange(env: Record<string, unknown>): "miss" | "stale" {
+    if (onContentChangeOpt !== undefined) return onContentChangeOpt;
+    const raw = env[ON_CONTENT_CHANGE_ENV];
+    return typeof raw === "string" && raw.trim().toLowerCase() === "stale" ? "stale" : "miss";
+  }
+
+  /**
+   * `DECO_RESPONSE_CACHE_KEY=revision`: the kill switch. The response cache keys
+   * every page on the whole CMS revision and the loaders take the revision too,
+   * as before the content keys. Set it in the Cloudflare dashboard to roll back
+   * without a deploy.
+   */
+  function keyedOnRevision(env: Record<string, unknown>): boolean {
+    const raw = env[RESPONSE_CACHE_KEY_ENV];
+    return typeof raw === "string" && raw.trim().toLowerCase() === "revision";
+  }
+
+  /**
+   * The content a cached response depends on: its page's `pageContentKeyParts`.
+   * A GET server function is its page's navigation data, so it takes its
+   * page's key; any other server function (a POST, whose page isn't in the
+   * key) stays on the whole revision.
+   */
+  function responseContentKeyParts(key: Request): ContentKeyParts {
+    const url = new URL(key.url);
+    if (url.pathname.startsWith("/_serverFn") || url.pathname.startsWith("/_server/")) {
+      const pagePath = serverFnPagePath(url);
+      if (key.method !== "GET" || !pagePath) {
+        return { slot: `rev:${getRevision() ?? ""}`, content: null };
+      }
+      return pageContentKeyParts(new URL(pagePath, url.origin).pathname);
+    }
+    return pageContentKeyParts(url.pathname);
   }
 
   // -- Admin route handler ---------------------------------------------------
@@ -2614,6 +2755,14 @@ export function createDecoWorkerEntry(
         dataScope: preserveData
           ? scopeFor(`data:${(env.DECO_DATA_CACHE_PURGE as string) ?? ""}:${kvDataVersion}`, null)
           : undefined,
+        // Loader results carry their props in the key, so a page edit leaves them
+        // valid: they are keyed on the global part of the decofile instead of the
+        // revision, which still runs them again when an app's config changes
+        // (read by the loader's setup, not its props). The kill switch puts the
+        // revision back.
+        loaderScope: keyedOnRevision(env)
+          ? undefined
+          : scopeFor(getBuildHash(env), globalContentKey()),
         waitUntil: (work) => ctx.waitUntil(work),
       });
     }
@@ -3075,7 +3224,8 @@ export function createDecoWorkerEntry(
         const storedAt = sfnStoredAt;
         const ageSec = storedAt > 0 ? (Date.now() - storedAt) / 1000 : Infinity;
 
-        if (ageSec < sfnEdge.fresh) {
+        // A copy whose content changed since it was stored is never fresh (`onContentChange`).
+        if (ageSec < sfnEdge.fresh && !sfnCached.headers.has(CONTENT_STALE_HEADER)) {
           recordCacheMetric(true, sfnProfile, "HIT", "edge");
           const out = new Response(sfnCached.body, sfnCached);
           const hdrs = cacheHeadersUntilDateBoundary(sfnProfile, sfnStoredAt);
@@ -3485,7 +3635,8 @@ export function createDecoWorkerEntry(
       const ageMs = storedAt > 0 ? Date.now() - storedAt : Infinity;
       const ageSec = ageMs / 1000;
 
-      if (ageSec < edgeConfig.fresh) {
+      // A copy whose content changed since it was stored is never fresh (`onContentChange`).
+      if (ageSec < edgeConfig.fresh && !cached.headers.has(CONTENT_STALE_HEADER)) {
         // FRESH HIT — serve immediately
         recordCacheMetric(true, profile, "HIT", "edge");
         return dressResponse(cached, "HIT", undefined, cachedContentAt);
