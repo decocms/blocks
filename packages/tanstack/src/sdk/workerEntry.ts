@@ -33,6 +33,7 @@ import {
   loadBlocks,
   type MatcherContext,
   onChange,
+  pageContentKey,
   resolveDecoPage,
   resolveDeferredSectionFull,
   runSectionLoaders,
@@ -422,34 +423,6 @@ export interface DecoWorkerEntryOptions {
    * ```
    */
   proxyHandler?: (request: Request, url: URL) => Promise<Response | null> | Response | null;
-
-  /**
-   * Keep the response cache (HTML documents and server-function data) across
-   * CMS publishes.
-   *
-   * By default the response cache is keyed by build AND CMS revision, so every
-   * publish — even one that changes a single landing — starts every page cold
-   * in every data center. On a store that publishes often that is most of the
-   * day: Oficina published 9 times on 01/12/2026, and each time ~290 of the
-   * 300 top documents re-rendered (p50 ~1 s) on their next visit.
-   *
-   * With this on, entries are keyed by build only and stamped with the revision
-   * they were rendered at. An entry from another revision is never served as
-   * fresh: it is served as STALE (inside the profile's SWR window, like an
-   * expired entry) while the page re-renders in the background — so the first
-   * request after a publish gets the previous content once, and the next ones
-   * the new. Past the SWR window it is a MISS, as today. A date-matcher
-   * boundary still wins (MISS). A publish that must show at once (a wrong
-   * price) still has `/_cache/purge`.
-   *
-   * Opt-in per site: it changes when published content becomes visible. Unset,
-   * it follows the `DECO_RESPONSE_CACHE_ACROSS_REVISIONS` env var ("1", "true"
-   * or "on"), so a site turns it on in `wrangler.jsonc` and off from the
-   * Cloudflare dashboard without a deploy. `true`/`false` here wins over the var.
-   *
-   * @default undefined (off unless the env var is on)
-   */
-  responseCacheAcrossRevisions?: boolean;
 
   /**
    * Environment variable name holding a build version string.
@@ -1349,13 +1322,6 @@ function afterBodySent(
  * Creates a Cloudflare Worker fetch handler that wraps a TanStack Start
  * server entry with intelligent edge caching.
  */
-/** The CMS revision a response-cache entry was rendered at (`responseCacheAcrossRevisions`). */
-const RENDERED_REVISION_HEADER = "X-Deco-Rendered-Revision";
-/** Set on a cached copy from another revision: served as stale, never as fresh. */
-const REVISION_STALE_HEADER = "X-Cache-Revision";
-/** Env var turning `responseCacheAcrossRevisions` on per site when the option is unset. */
-const RESPONSE_CACHE_ACROSS_REVISIONS_ENV = "DECO_RESPONSE_CACHE_ACROSS_REVISIONS";
-
 export function createDecoWorkerEntry(
   serverEntry: ServerEntry,
   options: DecoWorkerEntryOptions = {},
@@ -1392,7 +1358,6 @@ export function createDecoWorkerEntry(
     redirects: redirectsOpt,
     previewShell: customPreviewShell,
     cacheVersionEnv = "BUILD_HASH",
-    responseCacheAcrossRevisions: responseCacheAcrossRevisionsOpt,
     dataCacheOnDeployEnv = "DECO_DATA_CACHE_ON_DEPLOY",
     securityHeaders: securityHeadersOpt,
     csp: cspOpt,
@@ -2145,13 +2110,6 @@ export function createDecoWorkerEntry(
     });
   }
 
-  /** `responseCacheAcrossRevisions`, or the env var when the option is unset. */
-  function responseCacheAcrossRevisions(env: Record<string, unknown>): boolean {
-    if (responseCacheAcrossRevisionsOpt !== undefined) return responseCacheAcrossRevisionsOpt;
-    const raw = env[RESPONSE_CACHE_ACROSS_REVISIONS_ENV];
-    return typeof raw === "string" && ["1", "true", "on"].includes(raw.trim().toLowerCase());
-  }
-
   function responseCache(request: Request, env: Record<string, unknown>) {
     if (isDevMode()) return null;
     const context = getCacheStorageContext();
@@ -2175,31 +2133,34 @@ export function createDecoWorkerEntry(
     }
     if (!storage) return null;
     const origin = new URL(request.url).origin;
-    if (!responseCacheAcrossRevisions(env)) {
-      return createResponseCache(
-        storage,
-        JSON.stringify([origin, getBuildHash(env), getRevision()]),
-      );
-    }
-    // Keyed by build only; each entry carries the revision it was rendered at,
-    // and one from another revision comes back flagged so the callers serve it
-    // as stale, never as fresh (see `responseCacheAcrossRevisions`).
-    const base = createResponseCache(storage, JSON.stringify([origin, getBuildHash(env)]));
+    const build = getBuildHash(env);
+    // Each entry is keyed on the content of the page it renders, not on the
+    // whole CMS revision: a publish re-renders the pages it changed, on their
+    // next request and with the new content, and the others stay cached
+    // (`pageContentKey`, `@decocms/blocks/cms`).
+    const forKey = (key: Request) =>
+      createResponseCache(storage, JSON.stringify([origin, build, responseContentKey(key)]));
     return {
-      ...base,
-      async match(key: Request): Promise<Response | undefined> {
-        const hit = await base.match(key);
-        if (hit && (hit.headers.get(RENDERED_REVISION_HEADER) ?? "") !== (getRevision() ?? "")) {
-          hit.headers.set(REVISION_STALE_HEADER, "stale");
-        }
-        return hit;
-      },
-      put(key: Request, response: Response) {
-        const stamped = new Response(response.body, response);
-        stamped.headers.set(RENDERED_REVISION_HEADER, getRevision() ?? "");
-        return base.put(key, stamped);
-      },
+      match: (key: Request) => forKey(key).match(key),
+      put: (key: Request, response: Response) => forKey(key).put(key, response),
+      delete: (key: Request) => forKey(key).delete(key),
     };
+  }
+
+  /**
+   * The content a cached response depends on: its page's `pageContentKey`.
+   * A GET server function is its page's navigation data, so it takes its
+   * page's key; any other server function (a POST, whose page isn't in the
+   * key) stays on the whole revision.
+   */
+  function responseContentKey(key: Request): string {
+    const url = new URL(key.url);
+    if (url.pathname.startsWith("/_serverFn") || url.pathname.startsWith("/_server/")) {
+      const pagePath = serverFnPagePath(url);
+      if (key.method !== "GET" || !pagePath) return `rev:${getRevision() ?? ""}`;
+      return pageContentKey(new URL(pagePath, url.origin).pathname);
+    }
+    return pageContentKey(url.pathname);
   }
 
   // -- Admin route handler ---------------------------------------------------
@@ -2678,6 +2639,9 @@ export function createDecoWorkerEntry(
         dataScope: preserveData
           ? scopeFor(`data:${(env.DECO_DATA_CACHE_PURGE as string) ?? ""}:${kvDataVersion}`, null)
           : undefined,
+        // Loader results carry their props in the key: a publish that doesn't
+        // change them leaves the result valid, so they skip the revision.
+        loaderScope: scopeFor(getBuildHash(env), null),
         waitUntil: (work) => ctx.waitUntil(work),
       });
     }
@@ -3139,8 +3103,7 @@ export function createDecoWorkerEntry(
         const storedAt = sfnStoredAt;
         const ageSec = storedAt > 0 ? (Date.now() - storedAt) / 1000 : Infinity;
 
-        // A copy from another CMS revision is never fresh (`responseCacheAcrossRevisions`).
-        if (ageSec < sfnEdge.fresh && !sfnCached.headers.has(REVISION_STALE_HEADER)) {
+        if (ageSec < sfnEdge.fresh) {
           recordCacheMetric(true, sfnProfile, "HIT", "edge");
           const out = new Response(sfnCached.body, sfnCached);
           const hdrs = cacheHeadersUntilDateBoundary(sfnProfile, sfnStoredAt);
@@ -3550,8 +3513,7 @@ export function createDecoWorkerEntry(
       const ageMs = storedAt > 0 ? Date.now() - storedAt : Infinity;
       const ageSec = ageMs / 1000;
 
-      // A copy from another CMS revision is never fresh (`responseCacheAcrossRevisions`).
-      if (ageSec < edgeConfig.fresh && !cached.headers.has(REVISION_STALE_HEADER)) {
+      if (ageSec < edgeConfig.fresh) {
         // FRESH HIT — serve immediately
         recordCacheMetric(true, profile, "HIT", "edge");
         return dressResponse(cached, "HIT", undefined, cachedContentAt);

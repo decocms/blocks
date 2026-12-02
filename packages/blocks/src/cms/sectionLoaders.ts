@@ -155,7 +155,14 @@ interface SectionCacheEntry {
   refreshing: boolean;
 }
 
-const sectionLoaderCache = createCacheStore<SectionCacheEntry>("sections");
+// Keyed by component + props, so it can outlive a publish (`loaderScope`).
+const sectionLoaderCache = createCacheStore<SectionCacheEntry>(
+  "sections",
+  undefined,
+  undefined,
+  undefined,
+  "loader",
+);
 const sectionLoaderInflight = new Map<string, Promise<ResolvedSection>>();
 function sectionCacheKey(component: string, props: Record<string, unknown>): string {
   return `${component}::${JSON.stringify(props)}`;

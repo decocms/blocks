@@ -1,15 +1,15 @@
 // @vitest-environment node
 
 import { setBlocks } from "@decocms/blocks/cms";
-import { clearLoaderCache } from "@decocms/blocks/sdk/cachedLoader";
+import { clearLoaderCache, createCachedLoader } from "@decocms/blocks/sdk/cachedLoader";
 import { type CacheKVNamespace, createKVCacheStorage } from "@decocms/blocks/sdk/cacheStorage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDecoWorkerEntry } from "./workerEntry";
 
-// A CMS publish changes the decofile revision. By default the response cache
-// is keyed by it, so every page starts cold after any publish. With
-// `responseCacheAcrossRevisions`, an entry from the previous revision is served
-// once as STALE while the page re-renders, then the new content is fresh.
+// A CMS publish changes the decofile revision. The response cache keys each
+// page on its own content, not on the revision: a publish re-renders the pages
+// it changed, with the new content, and the others stay cached. Loaders are
+// keyed on their props, so a publish doesn't run them again either.
 
 function makeKV(): CacheKVNamespace {
   const values = new Map<string, string>();
@@ -30,7 +30,7 @@ async function flush() {
   while (jobs.length) await Promise.all(jobs.splice(0));
 }
 
-const baseOptions = {
+const options = {
   observability: false as const,
   outboundUserAgent: false as const,
   geoCacheKey: "off" as const,
@@ -46,28 +46,60 @@ const post = () =>
   new Request("https://shop.test/_serverFn/abc123", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ data: { component: "Shelf", pageUrl: "https://shop.test/produtos" } }),
+    body: JSON.stringify({ data: { component: "Shelf", pageUrl: "https://shop.test/natal" } }),
   });
 
-/** An origin whose body says which revision rendered it. */
-function origin(kind: "html" | "serverFn" = "html") {
-  let revision = "rev-1";
-  const fetch = vi.fn(
-    async () =>
-      new Response(`${kind} rendered at ${revision}`, {
-        headers:
-          kind === "html"
-            ? { "content-type": "text/html" }
-            : { "content-type": "application/json", "X-Deco-Cacheable": "true" },
-      }),
-  );
+const PAGE = "website/pages/Page.tsx";
+
+/** Two pages sharing a saved shelf, one landing with its own banner, and the site block. */
+function decofile(edits: { banner?: string; shelf?: string; header?: string; app?: string } = {}) {
   return {
-    fetch,
-    publish(next: string) {
-      revision = next;
-      setBlocks({ home: { revision: next } }, next);
+    site: { __resolveType: "site/apps/site.ts", global: [{ __resolveType: "Header" }] },
+    Header: { __resolveType: "site/sections/Header.tsx", text: edits.header ?? "h1" },
+    vtex: { __resolveType: "vtex/mod.ts", account: edits.app ?? "store" },
+    Shelf: { __resolveType: "site/sections/Shelf.tsx", title: edits.shelf ?? "s1" },
+    Banner: { __resolveType: "site/sections/Banner.tsx", title: edits.banner ?? "b1" },
+    "pages-home": { __resolveType: PAGE, path: "/", sections: [{ __resolveType: "Shelf" }] },
+    "pages-produtos": {
+      __resolveType: PAGE,
+      path: "/produtos",
+      sections: [{ __resolveType: "Shelf" }],
     },
+    "pages-natal": { __resolveType: PAGE, path: "/natal", sections: [{ __resolveType: "Banner" }] },
   };
+}
+
+let publishes = 0;
+function publish(edits: Parameters<typeof decofile>[0] = {}) {
+  publishes++;
+  setBlocks(decofile(edits), `rev-${publishes}`);
+}
+
+/** An origin whose body says which publish rendered it. */
+function origin(kind: "html" | "serverFn" = "html") {
+  return {
+    fetch: vi.fn(
+      async (request: Request) =>
+        new Response(`${kind} ${new URL(request.url).pathname} @ rev-${publishes}`, {
+          headers:
+            kind === "html"
+              ? { "content-type": "text/html" }
+              : { "content-type": "application/json", "X-Deco-Cacheable": "true" },
+        }),
+    ),
+  };
+}
+
+type Worker = ReturnType<typeof createDecoWorkerEntry>;
+
+async function warm(worker: Worker, bindings: Record<string, unknown>, paths: string[]) {
+  for (const path of paths) await (await worker.fetch(page(path), bindings, ctx)).text();
+  await flush();
+}
+
+async function status(worker: Worker, bindings: Record<string, unknown>, path: string) {
+  const res = await worker.fetch(page(path), bindings, ctx);
+  return `${res.headers.get("X-Cache")} ${await res.text()}`;
 }
 
 let clockOffsetMs = 0;
@@ -75,113 +107,95 @@ let clockOffsetMs = 0;
 beforeEach(() => {
   clearLoaderCache();
   clockOffsetMs = 0;
+  publishes = 0;
   const realNow = Date.now.bind(Date);
   vi.spyOn(Date, "now").mockImplementation(() => realNow() + clockOffsetMs);
-  setBlocks({ home: { revision: "rev-1" } }, "rev-1");
+  publish();
 });
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("response cache across CMS revisions", () => {
-  it("off (default): a publish empties the cache — the next request is a MISS", async () => {
-    const o = origin();
+describe("response cache across CMS publishes", () => {
+  it("a publish re-renders only the pages it changed, with the new content", async () => {
+    const worker = createDecoWorkerEntry(origin(), options);
     const bindings = env();
-    const worker = createDecoWorkerEntry(o, baseOptions);
+    await warm(worker, bindings, ["/", "/produtos", "/natal"]);
 
-    await worker.fetch(page("/produtos"), bindings, ctx);
+    publish({ banner: "b2" }); // only /natal uses Banner
+    clockOffsetMs = 10_000; // inside every page's freshness
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-2");
+    expect(await status(worker, bindings, "/")).toBe("HIT html / @ rev-1");
+    expect(await status(worker, bindings, "/produtos")).toBe("HIT html /produtos @ rev-1");
+  });
+
+  it("a saved block shared by two pages re-renders both, and only them", async () => {
+    const worker = createDecoWorkerEntry(origin(), options);
+    const bindings = env();
+    await warm(worker, bindings, ["/", "/produtos", "/natal"]);
+
+    publish({ shelf: "s2" });
+    expect(await status(worker, bindings, "/")).toBe("MISS html / @ rev-2");
+    expect(await status(worker, bindings, "/produtos")).toBe("MISS html /produtos @ rev-2");
+    expect(await status(worker, bindings, "/natal")).toBe("HIT html /natal @ rev-1");
+  });
+
+  it("a global block (the site's header, an app's config) re-renders every page", async () => {
+    const worker = createDecoWorkerEntry(origin(), options);
+    const bindings = env();
+    await warm(worker, bindings, ["/", "/natal"]);
+
+    publish({ header: "h2" });
+    expect(await status(worker, bindings, "/")).toBe("MISS html / @ rev-2");
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-2");
     await flush();
-    o.publish("rev-2");
 
-    const res = await worker.fetch(page("/produtos"), bindings, ctx);
+    publish({ header: "h2", app: "other-store" }); // a block no page reaches
+    expect(await status(worker, bindings, "/")).toBe("MISS html / @ rev-3");
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-3");
+  });
+
+  it("a path with no CMS page stays keyed on the whole revision", async () => {
+    const worker = createDecoWorkerEntry(origin(), options);
+    const bindings = env();
+    await warm(worker, bindings, ["/busca"]);
+
+    publish({ banner: "b2" });
+    expect(await status(worker, bindings, "/busca")).toBe("MISS html /busca @ rev-2");
+  });
+
+  it("POST server-fn data (no page in its key) stays keyed on the whole revision", async () => {
+    const worker = createDecoWorkerEntry(origin("serverFn"), options);
+    const bindings = env();
+    await (await worker.fetch(post(), bindings, ctx)).text();
+    await flush();
+
+    publish({ shelf: "s2" });
+    const res = await worker.fetch(post(), bindings, ctx);
     expect(res.headers.get("X-Cache")).toBe("MISS");
-    expect(await res.text()).toBe("html rendered at rev-2");
+    expect(await res.text()).toBe("serverFn /_serverFn/abc123 @ rev-2");
   });
 
-  it("on: the previous revision is served once as STALE, then the new one is fresh", async () => {
-    const o = origin();
-    const bindings = env();
-    const worker = createDecoWorkerEntry(o, { ...baseOptions, responseCacheAcrossRevisions: true });
-
-    await worker.fetch(page("/produtos"), bindings, ctx);
-    await flush();
-    clockOffsetMs = 10_000;
-    const same = await worker.fetch(page("/produtos"), bindings, ctx);
-    expect(same.headers.get("X-Cache")).toBe("HIT");
-    expect(same.headers.get("X-Cache-Revision")).toBeNull();
-
-    o.publish("rev-2");
-    clockOffsetMs = 20_000; // still inside listing's freshness: a revision change is never fresh
-    const stale = await worker.fetch(page("/produtos"), bindings, ctx);
-    expect(stale.headers.get("X-Cache")).toBe("STALE-HIT");
-    expect(stale.headers.get("X-Cache-Revision")).toBe("stale");
-    expect(await stale.text()).toBe("html rendered at rev-1");
-    await flush();
-    expect(o.fetch).toHaveBeenCalledTimes(2);
-
-    clockOffsetMs = 30_000;
-    const fresh = await worker.fetch(page("/produtos"), bindings, ctx);
-    expect(fresh.headers.get("X-Cache")).toBe("HIT");
-    expect(await fresh.text()).toBe("html rendered at rev-2");
-  });
-
-  it("the env var turns it on for one site; the option wins over it", async () => {
-    const o = origin();
-    const onByEnv = { ...env(), DECO_RESPONSE_CACHE_ACROSS_REVISIONS: "1" };
-    const worker = createDecoWorkerEntry(o, baseOptions);
-    await worker.fetch(page("/produtos"), onByEnv, ctx);
-    await flush();
-    o.publish("rev-2");
-    const stale = await worker.fetch(page("/produtos"), onByEnv, ctx);
-    expect(stale.headers.get("X-Cache")).toBe("STALE-HIT");
-    await stale.text(); // the background re-render starts once the body went out
-    await flush();
-
-    const forcedOff = createDecoWorkerEntry(o, {
-      ...baseOptions,
-      responseCacheAcrossRevisions: false,
+  it("a cached loader survives a publish", async () => {
+    const calls = vi.fn(async (props: { q: string }) => ({ q: props.q, at: publishes }));
+    const loader = createCachedLoader("test/products", calls, {
+      policy: "stale-while-revalidate",
+      maxAge: 60_000,
     });
-    const bindings = { ...env(), DECO_RESPONSE_CACHE_ACROSS_REVISIONS: "1" };
-    await forcedOff.fetch(page("/produtos"), bindings, ctx);
-    await flush();
-    o.publish("rev-3");
-    expect((await forcedOff.fetch(page("/produtos"), bindings, ctx)).headers.get("X-Cache")).toBe(
-      "MISS",
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async () =>
+          new Response(JSON.stringify(await loader({ q: "vestido" })), {
+            headers: { "content-type": "text/html" },
+          }),
+      },
+      options,
     );
-  });
-
-  it("on: an entry past the SWR window is a MISS after a publish, as before", async () => {
-    const o = origin();
     const bindings = env();
-    const worker = createDecoWorkerEntry(o, { ...baseOptions, responseCacheAcrossRevisions: true });
-
-    await worker.fetch(page("/produtos"), bindings, ctx);
+    await (await worker.fetch(page("/busca"), bindings, ctx)).text();
     await flush();
-    o.publish("rev-2");
-    clockOffsetMs = 3 * 60 * 60 * 1000; // past fresh + SWR of every profile
-
-    const res = await worker.fetch(page("/produtos"), bindings, ctx);
-    expect(res.headers.get("X-Cache")).toBe("MISS");
-    expect(await res.text()).toBe("html rendered at rev-2");
-  });
-
-  it("on: POST server-fn data from the previous revision is STALE, not a HIT", async () => {
-    const o = origin("serverFn");
-    const bindings = env();
-    const worker = createDecoWorkerEntry(o, { ...baseOptions, responseCacheAcrossRevisions: true });
-
-    await worker.fetch(post(), bindings, ctx);
-    await flush();
-    o.publish("rev-2");
-    clockOffsetMs = 10_000;
-
-    const stale = await worker.fetch(post(), bindings, ctx);
-    expect(stale.headers.get("X-Cache")).toBe("STALE-HIT");
-    expect(await stale.text()).toBe("serverFn rendered at rev-1");
-    await flush();
-
-    clockOffsetMs = 20_000;
-    const fresh = await worker.fetch(post(), bindings, ctx);
-    expect(fresh.headers.get("X-Cache")).toBe("HIT");
-    expect(await fresh.text()).toBe("serverFn rendered at rev-2");
+    clearLoaderCache(); // only the shared storage remains, as in a new isolate
+    publish({ banner: "b2" });
+    await (await worker.fetch(page("/busca"), bindings, ctx)).text();
+    expect(calls).toHaveBeenCalledTimes(1);
   });
 });

@@ -17,6 +17,13 @@ export interface CacheStorageContext {
    * and CMS revision so they survive deploys and publishes. Defaults to `scope`.
    */
   dataScope?: string;
+  /**
+   * Scope for caches keyed on their own inputs (`createCachedLoader` results,
+   * cacheable section loaders): the props are in the key, so a publish that
+   * changes them changes the key, and one that doesn't leaves the result valid.
+   * The worker sets it without the CMS revision. Defaults to `scope`.
+   */
+  loaderScope?: string;
   /** Bypass both memory and shared storage for previews or private requests. */
   disabled?: boolean;
   waitUntil?: (work: Promise<unknown>) => void;
@@ -197,8 +204,12 @@ export function createCacheStore<T>(
   maxEntries = 200,
   maxBytes = 4 * 1024 * 1024,
   sizeOf?: (value: T) => number,
-  /** `"data"`: key by `dataScope` — only for values that don't depend on the build. */
-  kind: "build" | "data" = "build",
+  /**
+   * `"data"`: key by `dataScope` — only for values that don't depend on the build.
+   * `"loader"`: key by `loaderScope` — only for values whose key holds every
+   * content input (props), so they don't depend on the rest of the decofile.
+   */
+  kind: "build" | "data" | "loader" = "build",
 ) {
   const local = new Map<string, { value: T; expiresAt: number; bytes: number }>();
   let bytes = 0;
@@ -239,9 +250,14 @@ export function createCacheStore<T>(
   }
   return {
     /** `keyKind` overrides the store's `kind` for this key (same memory tier and budget). */
-    key(raw: string, keyKind: "build" | "data" = kind): string {
+    key(raw: string, keyKind: "build" | "data" | "loader" = kind): string {
       const context = getCacheStorageContext();
-      const scope = (keyKind === "data" ? context?.dataScope : undefined) ?? context?.scope;
+      const scope =
+        (keyKind === "data"
+          ? context?.dataScope
+          : keyKind === "loader"
+            ? context?.loaderScope
+            : undefined) ?? context?.scope;
       return JSON.stringify([scope ?? "local", namespace, raw]);
     },
     get,
