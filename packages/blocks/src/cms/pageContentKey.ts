@@ -53,7 +53,7 @@ interface Index {
   global?: { hash: string; declared: string };
   /** Per-block content hash. */
   blockHash: Map<string, string>;
-  /** Final key per page block. */
+  /** Content hash per page block (`<own closure hash>:<global hash>`). */
   pageKey: Map<string, string>;
 }
 
@@ -185,7 +185,27 @@ let warnedNoPageMatch = false;
  * path, or when the request carries a draft or an admin override.
  */
 export function pageContentKey(pathname: string): string {
-  const revision = `rev:${getRevision() ?? ""}`;
+  const { slot, content } = pageContentKeyParts(pathname);
+  return content === null ? slot : `${slot}:${content}`;
+}
+
+/**
+ * {@link pageContentKey} split in two: which page, and what it renders.
+ *
+ * - `slot`: the page block the path renders (`page:<block>`), or the whole
+ *   revision (`rev:<revision>`) when there is no CMS page for the path, the
+ *   lookup fails, or the request carries a draft or an admin override.
+ * - `content`: the hash of everything the page renders (its own closure and
+ *   the global part of the decofile), or `null` when `slot` is the revision
+ *   (it already covers everything).
+ *
+ * A cache can key on `slot` and stamp `content` on the entry: after a publish
+ * that changed the page (its own banner, or a header every page reaches) the
+ * entry is still found, as a copy whose content is outdated — never fresh, but
+ * servable as stale while the page re-renders in the background.
+ */
+export function pageContentKeyParts(pathname: string): { slot: string; content: string | null } {
+  const revision = { slot: `rev:${getRevision() ?? ""}`, content: null };
   const blocks = loadPublishedBlocks();
   // A draft or admin override composes a new object: not the published content.
   if (loadBlocks() !== blocks) return revision;
@@ -204,13 +224,13 @@ export function pageContentKey(pathname: string): string {
   if (!match) return revision;
   const index = indexFor(blocks);
   const global = globalHash(index, blocks);
-  let key = index.pageKey.get(match.blockKey);
-  if (key === undefined) {
+  let content = index.pageKey.get(match.blockKey);
+  if (content === undefined) {
     const own = hashOf(index, pageClosure(index, match.blockKey, blocks), blocks);
-    key = `page:${match.blockKey}:${own}:${global}`;
-    index.pageKey.set(match.blockKey, key);
+    content = `${own}:${global}`;
+    index.pageKey.set(match.blockKey, content);
   }
-  return key;
+  return { slot: `page:${match.blockKey}`, content };
 }
 
 /**

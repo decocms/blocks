@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setBlocks, withBlocksOverride } from "./loader";
-import { globalContentKey, pageContentKey, registerGlobalBlocks } from "./pageContentKey";
+import {
+  globalContentKey,
+  pageContentKey,
+  pageContentKeyParts,
+  registerGlobalBlocks,
+} from "./pageContentKey";
 
 const PAGE = "website/pages/Page.tsx";
 
@@ -116,5 +121,19 @@ describe("pageContentKey", () => {
     publish({ Shelf: { __resolveType: "site/sections/Shelf.tsx", title: "s3" } });
     expect(pageContentKey("/vestido/p")).not.toBe(pdpAfter);
     expect(pageContentKey("/")).not.toBe(home);
+  });
+
+  it("splits into the page slot and its content, joined as pageContentKey", () => {
+    const home = pageContentKeyParts("/");
+    expect(home.slot).toBe("page:pages-home");
+    expect(pageContentKey("/")).toBe(`${home.slot}:${home.content}`);
+    publish({ Header: { __resolveType: "site/sections/Header.tsx", text: "h2" } });
+    const after = pageContentKeyParts("/");
+    expect(after.slot).toBe(home.slot);
+    expect(after.content).not.toBe(home.content);
+  });
+
+  it("has no content half when it falls back to the revision", () => {
+    expect(pageContentKeyParts("/busca")).toEqual({ slot: `rev:r${revision}`, content: null });
   });
 });

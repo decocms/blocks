@@ -382,3 +382,100 @@ describe("response cache across CMS publishes", () => {
     expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal shelf=s3");
   });
 });
+
+describe('response cache across CMS publishes, onContentChange: "stale"', () => {
+  const stale = { ...options, onContentChange: "stale" as const };
+
+  it("a page a publish didn't touch stays fresh; one it did is served stale, then fresh", async () => {
+    const worker = createDecoWorkerEntry(origin(), stale);
+    const bindings = env();
+    await warm(worker, bindings, ["/", "/natal"]);
+
+    publish({ banner: "b2" }); // only /natal uses Banner
+    clockOffsetMs = 10_000; // inside every page's freshness
+    expect(await status(worker, bindings, "/")).toBe("HIT html / @ rev-1");
+    expect(await status(worker, bindings, "/natal")).toBe("STALE-HIT html /natal @ rev-1");
+    await flush();
+    expect(await status(worker, bindings, "/natal")).toBe("HIT html /natal @ rev-2");
+  });
+
+  it("a global block serves every page stale, never fresh, then each re-renders", async () => {
+    const worker = createDecoWorkerEntry(origin(), stale);
+    const bindings = env();
+    await warm(worker, bindings, ["/", "/natal"]);
+
+    publish({ header: "h2" });
+    expect(await status(worker, bindings, "/")).toBe("STALE-HIT html / @ rev-1");
+    expect(await status(worker, bindings, "/natal")).toBe("STALE-HIT html /natal @ rev-1");
+    await flush();
+    expect(await status(worker, bindings, "/")).toBe("HIT html / @ rev-2");
+    expect(await status(worker, bindings, "/natal")).toBe("HIT html /natal @ rev-2");
+  });
+
+  it("an outdated copy past the SWR window is a MISS", async () => {
+    const worker = createDecoWorkerEntry(origin(), stale);
+    const bindings = env();
+    await warm(worker, bindings, ["/natal"]);
+
+    publish({ header: "h2" });
+    clockOffsetMs = 365 * 24 * 3600 * 1000; // past every profile's SWR window
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-2");
+  });
+
+  it("is chosen by DECO_CACHE_ON_CONTENT_CHANGE when the option is unset", async () => {
+    const worker = createDecoWorkerEntry(origin(), options);
+    const bindings = { ...env(), DECO_CACHE_ON_CONTENT_CHANGE: "stale" };
+    await warm(worker, bindings, ["/natal"]);
+
+    publish({ banner: "b2" });
+    expect(await status(worker, bindings, "/natal")).toBe("STALE-HIT html /natal @ rev-1");
+  });
+
+  it("the kill switch wins: keyed on the revision, a publish is a MISS", async () => {
+    const worker = createDecoWorkerEntry(origin(), stale);
+    const bindings = { ...env(), DECO_RESPONSE_CACHE_KEY: "revision" };
+    await warm(worker, bindings, ["/natal"]);
+
+    publish({ header: "h2" });
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-2");
+  });
+
+  it("a publish during the background refresh drops the write: the copy stays stale", async () => {
+    let gate: Promise<void> | null = null;
+    let release = () => {};
+    let started = () => {};
+    const renderStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async (request: Request) => {
+          const body = `html ${new URL(request.url).pathname} @ rev-${publishes}`;
+          if (gate) {
+            started();
+            await gate;
+          }
+          return new Response(body, { headers: { "content-type": "text/html" } });
+        },
+      },
+      stale,
+    );
+    const bindings = env();
+    await warm(worker, bindings, ["/natal"]);
+
+    publish({ header: "h2" });
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    expect(await status(worker, bindings, "/natal")).toBe("STALE-HIT html /natal @ rev-1");
+    await renderStarted;
+    publish({ header: "h3" }); // lands while the refresh renders rev-2
+    gate = null;
+    release();
+    await flush();
+
+    expect(await status(worker, bindings, "/natal")).toBe("STALE-HIT html /natal @ rev-1");
+    await flush();
+    expect(await status(worker, bindings, "/natal")).toBe("HIT html /natal @ rev-3");
+  });
+});

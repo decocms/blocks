@@ -75,7 +75,7 @@ loaders on the revision again.
 Response keys retain their URL, segment, geo and request-body variation, and
 carry the page's content key (`pageContentKey`) instead of the revision, so a CMS
 edit selects new keys only for the pages it changed (every page when it changes a
-global block). A deployment selects new keys everywhere; old entries expire by TTL. There is no distributed invalidation coordinator.
+global block). Opt-in `onContentChange: "stale"` (or `DECO_CACHE_ON_CONTENT_CHANGE=stale`) keys only which page it is and stamps the content on the entry: a page whose content changed is served as stale (inside the SWR window) while it re-renders in the background, never as fresh. A deployment selects new keys everywhere; old entries expire by TTL. There is no distributed invalidation coordinator.
 
 ### Keeping upstream fetch caches across deploys
 
