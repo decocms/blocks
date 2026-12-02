@@ -599,4 +599,17 @@ describe("a draft is a Studio grant, confirmed for this site", () => {
     clearDraftCache();
     expect(urls.every((u) => new URL(u).searchParams.get("site") === "acme")).toBe(true);
   });
+
+  it("binds a local Studio's draft to a named site too", async () => {
+    const pointer = "localhost:4000/api/o/decofile/m/main?token=t@v1";
+    const env = { ...ENV_ON, DECO_SITE_NAME: "acme" };
+    const ok = (async () =>
+      jsonResponse({ a: 1 }, { headers: { "x-deco-draft-site": "acme" } })) as unknown as typeof fetch;
+    const bare = (async () => jsonResponse({ a: 1 })) as unknown as typeof fetch;
+    clearDraftCache();
+    expect(await resolveDraftDecofile({ pointer, env, fetchImpl: bare })).toBeNull();
+    clearDraftCache();
+    expect(await resolveDraftDecofile({ pointer, env, fetchImpl: ok })).toEqual({ a: 1 });
+    clearDraftCache();
+  });
 });

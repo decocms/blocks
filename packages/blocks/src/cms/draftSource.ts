@@ -337,7 +337,7 @@ const isLocalApiHost = (host: string): boolean =>
 /**
  * Whether a draft pointer can only resolve with a Studio-signed token: it must
  * address Studio's decofile API with a token, on Studio's own host or a local
- * one (a dev Studio; loopback serves nothing a caller controls).
+ * one (a dev Studio).
  */
 function isStudioDraftGrant(pointer: DraftPointer): boolean {
   if (!STUDIO_DECOFILE_PATH_RE.test(pointer.path)) return false;
@@ -374,7 +374,9 @@ export async function resolveDraftDecofile(
   const origin = previewApiOriginForHost(parsed.host, env);
   if (!origin) return null;
 
-  const cached = byVersion.get(parsed.version);
+  // Keyed by the whole source, not the caller-chosen version alone.
+  const key = `${parsed.host}${parsed.path}@${parsed.version}`;
+  const cached = byVersion.get(key);
   if (cached) return cached;
 
   const doFetch = options.fetchImpl ?? fetch;
@@ -395,9 +397,8 @@ export async function resolveDraftDecofile(
   // disposes the origin, and it must not move.
   if (url.origin !== origin) return null;
   url.searchParams.append("v", parsed.version);
-  const site = STUDIO_API_HOSTS.includes(parsed.host)
-    ? G.__decoSite || env.DECO_SITE_NAME?.trim().toLowerCase() || undefined
-    : undefined;
+  const site =
+    G.__decoSite || env.DECO_SITE_NAME?.trim().toLowerCase() || undefined;
   if (site) url.searchParams.append("site", site);
   let res: Response;
   try {
@@ -415,7 +416,7 @@ export async function resolveDraftDecofile(
     return null;
   }
 
-  cacheDraft(parsed.version, blocks);
+  cacheDraft(key, blocks);
   return blocks;
 }
 
