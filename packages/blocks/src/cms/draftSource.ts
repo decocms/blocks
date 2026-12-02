@@ -43,8 +43,7 @@ export interface DraftPointer {
 
 /** Lowercase DNS hostname. A single label is allowed — exact-host domain
  * entries (`localhost`, `local.studio.decocms.com`) can admit it. */
-const HOST_RE =
-  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 const PORT_RE = /^[0-9]{1,5}$/;
 const VERSION_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Rooted path with an optional query; conservative charset, no `@`/`#`/space. */
@@ -56,9 +55,7 @@ const PATH_RE = /^\/[A-Za-z0-9/_.%~=&?-]*$/;
  * charset nor a signed token may contain one, so a stray `@` fails validation
  * rather than being half-read).
  */
-export function parseDraftPointer(
-  raw: string | null | undefined,
-): DraftPointer | null {
+export function parseDraftPointer(raw: string | null | undefined): DraftPointer | null {
   if (!raw) return null;
   const at = raw.lastIndexOf("@");
   if (at <= 0 || at === raw.length - 1) return null;
@@ -80,6 +77,11 @@ export function parseDraftPointer(
   // the authoritative guard. (A `\` second char can't reach this: it is outside
   // PATH_RE's charset and already failed above.)
   if (path.startsWith("//")) return null;
+  // The fetch goes to `new URL(path, origin)`, which collapses dot segments
+  // (`..`, `%2e%2e`). Refuse any path the URL parser would rewrite, so every
+  // check on `path` sees exactly what gets fetched.
+  const normalized = new URL(path, "http://h");
+  if (normalized.pathname + normalized.search !== path) return null;
 
   const [host, port, extra] = authority.split(":");
   if (extra !== undefined) return null;
@@ -152,9 +154,7 @@ export function previewApiOriginForHost(
   // are http; local.studio.decocms.com is the native app's TLS dev origin
   // (locally-trusted cert), so it — like every public domain — is https.
   const insecure =
-    domain === "localhost" ||
-    domain === "127.0.0.1" ||
-    domain.endsWith(".localhost");
+    domain === "localhost" || domain === "127.0.0.1" || domain.endsWith(".localhost");
   return `${insecure ? "http" : "https"}://${host}${port === undefined ? "" : `:${port}`}`;
 }
 
@@ -252,9 +252,7 @@ export function isDraftHostAllowed(
   env?: Record<string, string | undefined>,
 ): boolean {
   if (!host) return false;
-  return readAllowedHosts(envOrProcess(env)).includes(
-    host.trim().toLowerCase(),
-  );
+  return readAllowedHosts(envOrProcess(env)).includes(host.trim().toLowerCase());
 }
 
 /**
@@ -266,9 +264,7 @@ export function isDraftHostAllowed(
  * forces it back to fully inert. The per-request host match happens later, in
  * `isDraftHostAllowed`.
  */
-export function isDraftPreviewEnabled(
-  env?: Record<string, string | undefined>,
-): boolean {
+export function isDraftPreviewEnabled(env?: Record<string, string | undefined>): boolean {
   return readAllowedHosts(envOrProcess(env)).length > 0;
 }
 
@@ -277,8 +273,7 @@ function envOrProcess(
 ): Record<string, string | undefined> {
   return (
     env ??
-    (globalThis as { process?: { env?: Record<string, string | undefined> } })
-      .process?.env ??
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ??
     {}
   );
 }
@@ -315,12 +310,41 @@ export interface ResolveDraftOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** Studio's hosted decofile API. Its 2xx proves a Studio-signed draft token. */
+const STUDIO_API_HOSTS = ["studio.decocms.com", "studio-stg.decocms.com"];
+/** `/api/<org>/decofile/<virtualMcpId>/<branch>?…token=…` */
+const STUDIO_DECOFILE_PATH_RE = /^\/api\/[^/?]+\/decofile\/[^/?]+\/[^/?]+\?(?:[^#]*&)?token=[^&]+/;
+/** Studio sets it to the `site` the fetch names, once the token's org owns it. */
+const DRAFT_SITE_HEADER = "x-deco-draft-site";
+
+const isLocalApiHost = (host: string): boolean =>
+  host === "localhost" ||
+  host === "127.0.0.1" ||
+  host.endsWith(".localhost") ||
+  host === "local.studio.decocms.com";
+
+/**
+ * Whether a draft pointer can only resolve with a Studio-signed token: it must
+ * address Studio's decofile API with a token, on Studio's own host or a local
+ * one (a dev Studio; loopback serves nothing a caller controls).
+ */
+function isStudioDraftGrant(pointer: DraftPointer): boolean {
+  if (!STUDIO_DECOFILE_PATH_RE.test(pointer.path)) return false;
+  return STUDIO_API_HOSTS.includes(pointer.host) || isLocalApiHost(pointer.host.split(":")[0]);
+}
+
 /**
  * Resolve a draft token to a decofile, or null to render published content.
  *
+ * Only a Studio draft grant resolves (`isStudioDraftGrant`): a draft replaces
+ * every block, app configs included, and renders with this site's secrets. A
+ * named site (`setDecoSiteHost`, else `DECO_SITE_NAME`) also sends its name and
+ * needs Studio to confirm it (`DRAFT_SITE_HEADER`), so one org's grant cannot
+ * render on another org's site. ponytail: an unnamed site skips that binding.
+ *
  * Null on every failure path — disabled, malformed token, disallowed origin,
- * unreachable, non-2xx — because a draft that cannot be resolved must degrade
- * to published rather than break the page.
+ * unreachable, non-2xx, unconfirmed site — because a draft that cannot be
+ * resolved must degrade to published rather than break the page.
  */
 export async function resolveDraftDecofile(
   options: ResolveDraftOptions,
@@ -329,7 +353,7 @@ export async function resolveDraftDecofile(
   if (!isDraftPreviewEnabled(env)) return null;
 
   const parsed = parseDraftPointer(options.pointer);
-  if (!parsed) return null;
+  if (!parsed || !isStudioDraftGrant(parsed)) return null;
 
   // Origin validation BEFORE the cache: a cached version must never be served
   // for a pointer whose authority the configuration would reject.
@@ -357,6 +381,10 @@ export async function resolveDraftDecofile(
   // disposes the origin, and it must not move.
   if (url.origin !== origin) return null;
   url.searchParams.append("v", parsed.version);
+  const site = STUDIO_API_HOSTS.includes(parsed.host)
+    ? G.__decoSite || env.DECO_SITE_NAME?.trim().toLowerCase() || undefined
+    : undefined;
+  if (site) url.searchParams.append("site", site);
   let res: Response;
   try {
     res = await doFetch(url.toString(), { cache: "no-store" });
@@ -364,6 +392,7 @@ export async function resolveDraftDecofile(
     return null;
   }
   if (!res.ok) return null;
+  if (site && res.headers.get(DRAFT_SITE_HEADER) !== site) return null;
 
   let blocks: Record<string, unknown>;
   try {
@@ -395,10 +424,7 @@ export const DRAFT_COOKIE_NAME = "__deco_draft";
 export const DRAFT_QUERY_PARAM = "__draft";
 
 /** Read one cookie value out of a raw `Cookie:` header. */
-function readCookieValue(
-  cookieHeader: string | null | undefined,
-  name: string,
-): string | null {
+function readCookieValue(cookieHeader: string | null | undefined, name: string): string | null {
   if (!cookieHeader) return null;
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
@@ -452,8 +478,7 @@ export async function resolveDraftForRequest(
   if (!isDraftPreviewEnabled(env)) return null;
   const pointer = draftPointerFromRequest(request);
   if (!pointer) return null;
-  const host =
-    request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
   if (!isDraftHostAllowed(host, env)) return null;
   return resolveDraftDecofile({ pointer, env, fetchImpl: options.fetchImpl });
 }
@@ -484,9 +509,6 @@ export function setDraftOverrideGetter(getter: DraftOverrideGetter): void {
 }
 
 /** The current request's draft blocks, if a binding registered one. */
-export function getRequestDraftOverride():
-  | Record<string, unknown>
-  | null
-  | undefined {
+export function getRequestDraftOverride(): Record<string, unknown> | null | undefined {
   return GG.__decoDraftOverrideGetter?.();
 }

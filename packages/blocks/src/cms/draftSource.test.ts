@@ -31,9 +31,7 @@ beforeEach(() => {
 describe("parseDraftPointer", () => {
   it("parses <authority><path>@<version>, lowercasing the authority", () => {
     expect(
-      parseDraftPointer(
-        "Studio.decocms.com/api/acme/decofile/vm-1/main?token=Tok.abc@8c1d44e",
-      ),
+      parseDraftPointer("Studio.decocms.com/api/acme/decofile/vm-1/main?token=Tok.abc@8c1d44e"),
     ).toEqual({
       host: "studio.decocms.com",
       path: "/api/acme/decofile/vm-1/main?token=Tok.abc",
@@ -79,9 +77,7 @@ describe("parseDraftPointer", () => {
     // `new URL("//host/x", origin)` keeps the scheme and SWAPS the authority,
     // so an accepted pointer here would steer the fetch to `attacker.example`.
     expect(
-      parseDraftPointer(
-        "a.decocms.com//deco-draft-poc.edgie.workers.dev/decofile.json@1",
-      ),
+      parseDraftPointer("a.decocms.com//deco-draft-poc.edgie.workers.dev/decofile.json@1"),
     ).toBeNull();
     expect(parseDraftPointer("a.decocms.com//evil.example/x@v1")).toBeNull();
   });
@@ -97,25 +93,19 @@ describe("parseDraftPointer", () => {
 describe("previewApiOriginForHost", () => {
   it("admits authorities under the default deco domains", () => {
     // Hosted Studio (the decofile API origin) via the .decocms.com suffix.
-    expect(previewApiOriginForHost("studio.decocms.com", {})).toBe(
-      "https://studio.decocms.com",
-    );
+    expect(previewApiOriginForHost("studio.decocms.com", {})).toBe("https://studio.decocms.com");
     // Preview daemons keep working under the same suffix.
     expect(previewApiOriginForHost("abc.preview-studio.decocms.com", {})).toBe(
       "https://abc.preview-studio.decocms.com",
     );
     // Local dev: exact-host entries, http, explicit port allowed.
-    expect(previewApiOriginForHost("localhost:4000", {})).toBe(
-      "http://localhost:4000",
-    );
+    expect(previewApiOriginForHost("localhost:4000", {})).toBe("http://localhost:4000");
     // The native app's dev origin serves TLS (locally-trusted cert): https,
     // but the explicit port is still allowed.
     expect(previewApiOriginForHost("local.studio.decocms.com:4420", {})).toBe(
       "https://local.studio.decocms.com:4420",
     );
-    expect(previewApiOriginForHost("abc.localhost:60534", {})).toBe(
-      "http://abc.localhost:60534",
-    );
+    expect(previewApiOriginForHost("abc.localhost:60534", {})).toBe("http://abc.localhost:60534");
   });
 
   it("rejects hosts outside the domains — the token proposes, config disposes", () => {
@@ -130,16 +120,12 @@ describe("previewApiOriginForHost", () => {
   it("allows an explicit port only for local entries", () => {
     // A public-domain token must not steer the fetch at odd ports.
     expect(previewApiOriginForHost("studio.decocms.com:8500", {})).toBeNull();
-    expect(
-      previewApiOriginForHost("abc.preview-studio.decocms.com:8500", {}),
-    ).toBeNull();
+    expect(previewApiOriginForHost("abc.preview-studio.decocms.com:8500", {})).toBeNull();
   });
 
   it("honours a configured override instead of the defaults", () => {
     const env = { DECO_PREVIEW_API_DOMAINS: ".staging.example" };
-    expect(previewApiOriginForHost("abc.staging.example", env)).toBe(
-      "https://abc.staging.example",
-    );
+    expect(previewApiOriginForHost("abc.staging.example", env)).toBe("https://abc.staging.example");
     expect(previewApiOriginForHost("studio.decocms.com", env)).toBeNull();
   });
 });
@@ -191,8 +177,7 @@ describe("resolveDraftDecofile", () => {
     // since the pointer is rejected) and never reach the attacker authority.
     let target: string | null = null;
     const blocks = await resolveDraftDecofile({
-      pointer:
-        "a.decocms.com//deco-draft-poc.edgie.workers.dev/decofile.json@1",
+      pointer: "a.decocms.com//deco-draft-poc.edgie.workers.dev/decofile.json@1",
       env: ENV_ON,
       fetchImpl: (async (url: string) => {
         target = String(url);
@@ -376,9 +361,7 @@ describe("deco-hosted preview domains (setDecoSiteHost)", () => {
       // Exact match only — another worker on the same account is not admitted.
       expect(isDraftHostAllowed("other-site.deco-cx.workers.dev", {})).toBe(false);
       // No nested subdomain widens the match.
-      expect(
-        isDraftHostAllowed("acme-tanstack.evil.deco-cx.workers.dev", {}),
-      ).toBe(false);
+      expect(isDraftHostAllowed("acme-tanstack.evil.deco-cx.workers.dev", {})).toBe(false);
       // Wrong apex.
       expect(isDraftHostAllowed("acme-tanstack.deco-cx.workers.example", {})).toBe(false);
     } finally {
@@ -442,17 +425,12 @@ describe("deco-hosted preview domains (setDecoSiteHost)", () => {
 
 describe("draftPointerFromRequest", () => {
   it("reads the pointer from the __deco_draft cookie (in-preview navigation)", () => {
-    const req = new Request(
-      "https://preview.example/deco/invoke/site/loaders/x.ts",
-      {
-        headers: {
-          cookie: "a=1; __deco_draft=abc.preview-studio.decocms.com@v1; b=2",
-        },
+    const req = new Request("https://preview.example/deco/invoke/site/loaders/x.ts", {
+      headers: {
+        cookie: "a=1; __deco_draft=abc.preview-studio.decocms.com@v1; b=2",
       },
-    );
-    expect(draftPointerFromRequest(req)).toBe(
-      "abc.preview-studio.decocms.com@v1",
-    );
+    });
+    expect(draftPointerFromRequest(req)).toBe("abc.preview-studio.decocms.com@v1");
   });
 
   it("lets ?__draft= win over the cookie", () => {
@@ -470,25 +448,20 @@ describe("draftPointerFromRequest", () => {
   });
 
   it("returns null with neither param nor cookie", () => {
-    expect(
-      draftPointerFromRequest(new Request("https://preview.example/p")),
-    ).toBeNull();
+    expect(draftPointerFromRequest(new Request("https://preview.example/p"))).toBeNull();
   });
 });
 
 describe("resolveDraftForRequest", () => {
   const ENV = { DECO_ALLOWED_PREVIEW_HOSTS: "preview.example" };
   function invokeReq(host = "preview.example"): Request {
-    return new Request(
-      "https://preview.example/deco/invoke/site/loaders/x.ts",
-      {
-        method: "POST",
-        headers: {
-          "x-forwarded-host": host,
-          cookie: `__deco_draft=${encodeURIComponent(`${P}@v1`)}`,
-        },
+    return new Request("https://preview.example/deco/invoke/site/loaders/x.ts", {
+      method: "POST",
+      headers: {
+        "x-forwarded-host": host,
+        cookie: `__deco_draft=${encodeURIComponent(`${P}@v1`)}`,
       },
-    );
+    });
   }
 
   it("binds the draft when host is allowed and the pointer resolves", async () => {
@@ -496,9 +469,7 @@ describe("resolveDraftForRequest", () => {
       jsonResponse({
         "site/x": { value: "draft" },
       })) as unknown as typeof fetch;
-    expect(
-      await resolveDraftForRequest(invokeReq(), { env: ENV, fetchImpl }),
-    ).toEqual({
+    expect(await resolveDraftForRequest(invokeReq(), { env: ENV, fetchImpl })).toEqual({
       "site/x": { value: "draft" },
     });
   });
@@ -509,9 +480,7 @@ describe("resolveDraftForRequest", () => {
       called = true;
       return jsonResponse({});
     }) as unknown as typeof fetch;
-    expect(
-      await resolveDraftForRequest(invokeReq(), { env: {}, fetchImpl }),
-    ).toBeNull();
+    expect(await resolveDraftForRequest(invokeReq(), { env: {}, fetchImpl })).toBeNull();
     expect(called).toBe(false);
   });
 
@@ -531,20 +500,67 @@ describe("resolveDraftForRequest", () => {
   });
 
   it("returns null when the request carries no draft pointer", async () => {
-    const req = new Request(
-      "https://preview.example/deco/invoke/site/loaders/x.ts",
-      {
-        headers: { "x-forwarded-host": "preview.example" },
-      },
-    );
+    const req = new Request("https://preview.example/deco/invoke/site/loaders/x.ts", {
+      headers: { "x-forwarded-host": "preview.example" },
+    });
     let called = false;
     const fetchImpl = (async () => {
       called = true;
       return jsonResponse({});
     }) as unknown as typeof fetch;
-    expect(
-      await resolveDraftForRequest(req, { env: ENV, fetchImpl }),
-    ).toBeNull();
+    expect(await resolveDraftForRequest(req, { env: ENV, fetchImpl })).toBeNull();
     expect(called).toBe(false);
+  });
+});
+
+describe("a draft is a Studio grant, confirmed for this site", () => {
+  it("never fetches a pointer that isn't a Studio grant", async () => {
+    let called = false;
+    const fetchImpl = (async () => {
+      called = true;
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+    for (const pointer of [
+      "127.0.0.1:8000/.decofile@x",
+      "studio.decocms.com/.well-known/openid-configuration@x",
+      "h.preview.decocms.com/api/o/decofile/m/b?token=t@x",
+      "studio.decocms.com/api/o/decofile/m/b@x",
+      "studio.decocms.com/api/o/decofile/../../health?token=t@x",
+      "studio.decocms.com/api/o/decofile/%2e%2e/ok?token=t@x",
+    ]) {
+      clearDraftCache();
+      expect(await resolveDraftDecofile({ pointer, env: ENV_ON, fetchImpl }), pointer).toBeNull();
+    }
+    expect(called).toBe(false);
+  });
+
+  it("a named site needs Studio to confirm it", async () => {
+    const urls: string[] = [];
+    const answer = (site?: string) =>
+      (async (url: string) => {
+        urls.push(String(url));
+        return jsonResponse(
+          { "site/x": 1 },
+          site === undefined ? undefined : { headers: { "x-deco-draft-site": site } },
+        );
+      }) as unknown as typeof fetch;
+    const pointer = `${P}@v1`;
+    for (const env of [{ ...ENV_ON, DECO_SITE_NAME: "acme" }, ENV_ON]) {
+      setDecoSiteHost(env === ENV_ON ? "acme" : null);
+      for (const site of [undefined, "other", ""]) {
+        clearDraftCache();
+        expect(
+          await resolveDraftDecofile({ pointer, env, fetchImpl: answer(site) }),
+          String(site),
+        ).toBeNull();
+      }
+      clearDraftCache();
+      expect(await resolveDraftDecofile({ pointer, env, fetchImpl: answer("acme") })).toEqual({
+        "site/x": 1,
+      });
+    }
+    setDecoSiteHost(null);
+    clearDraftCache();
+    expect(urls.every((u) => new URL(u).searchParams.get("site") === "acme")).toBe(true);
   });
 });
