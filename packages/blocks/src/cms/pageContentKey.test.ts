@@ -62,6 +62,15 @@ describe("pageContentKey", () => {
     expect(pageContentKey("/")).not.toBe(home2);
   });
 
+  it("sees a decofile mutated in place and set again", () => {
+    const blocks = decofile();
+    setBlocks(blocks, `r${++revision}`);
+    const home = pageContentKey("/");
+    (blocks.Shelf as Record<string, unknown>).title = "s2";
+    setBlocks(blocks, `r${++revision}`);
+    expect(pageContentKey("/")).not.toBe(home);
+  });
+
   it("falls back to the revision with no page for the path", () => {
     expect(pageContentKey("/busca")).toBe(`rev:r${revision}`);
   });

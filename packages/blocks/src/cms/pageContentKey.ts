@@ -34,6 +34,7 @@ import {
   getRevision,
   loadBlocks,
   loadPublishedBlocks,
+  onChange,
 } from "./loader";
 
 interface Index {
@@ -50,6 +51,8 @@ interface Index {
 }
 
 const indexes = new WeakMap<Record<string, unknown>, Index>();
+// A caller may hand `setBlocks()` the same object after mutating it in place.
+onChange((blocks) => indexes.delete(blocks));
 
 function indexFor(blocks: Record<string, unknown>): Index {
   let index = indexes.get(blocks);

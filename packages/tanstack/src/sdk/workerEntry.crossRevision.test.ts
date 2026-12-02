@@ -128,6 +128,42 @@ describe("response cache across CMS publishes", () => {
     expect(await status(worker, bindings, "/produtos")).toBe("HIT html /produtos @ rev-1");
   });
 
+  it("a publish during the render drops the write: the old body never becomes fresh", async () => {
+    let release = () => {};
+    const rendering = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = () => {};
+    const renderStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let calls = 0;
+    const worker = createDecoWorkerEntry(
+      {
+        fetch: async (request: Request) => {
+          calls++;
+          const body = `html ${new URL(request.url).pathname} @ rev-${publishes}`;
+          if (calls === 1) {
+            started();
+            await rendering; // the first render read the old content, then waits
+          }
+          return new Response(body, { headers: { "content-type": "text/html" } });
+        },
+      },
+      options,
+    );
+    const bindings = env();
+
+    const first = worker.fetch(page("/natal"), bindings, ctx);
+    await renderStarted;
+    publish({ banner: "b2" }); // lands while /natal renders
+    release();
+    expect(await (await first).text()).toBe("html /natal @ rev-1");
+    await flush();
+
+    expect(await status(worker, bindings, "/natal")).toBe("MISS html /natal @ rev-2");
+  });
+
   it("a saved block shared by two pages re-renders both, and only them", async () => {
     const worker = createDecoWorkerEntry(origin(), options);
     const bindings = env();

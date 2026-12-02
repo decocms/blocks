@@ -2138,11 +2138,34 @@ export function createDecoWorkerEntry(
     // whole CMS revision: a publish re-renders the pages it changed, on their
     // next request and with the new content, and the others stay cached
     // (`pageContentKey`, `@decocms/blocks/cms`).
+    //
+    // The content key is fixed the first time this request uses a cache key
+    // (the lookup, before the render), and the write goes under that same key.
+    // A publish that lands while the page renders (another request's poll calls
+    // `setBlocks` in this isolate) may leave the body with either content, so
+    // the write is dropped: storing it under the new key would serve the old
+    // content as fresh for the whole TTL.
+    const fixed = new Map<string, string>();
+    const contentKeyFor = (key: Request) => {
+      let contentKey = fixed.get(key.url);
+      if (contentKey === undefined) {
+        contentKey = responseContentKey(key);
+        fixed.set(key.url, contentKey);
+      }
+      return contentKey;
+    };
     const forKey = (key: Request) =>
-      createResponseCache(storage, JSON.stringify([origin, build, responseContentKey(key)]));
+      createResponseCache(storage, JSON.stringify([origin, build, contentKeyFor(key)]));
     return {
       match: (key: Request) => forKey(key).match(key),
-      put: (key: Request, response: Response) => forKey(key).put(key, response),
+      put: async (key: Request, response: Response): Promise<ResponseCachePutResult> => {
+        const cache = forKey(key);
+        if (responseContentKey(key) !== contentKeyFor(key)) {
+          await response.body?.cancel().catch(() => {});
+          return "skipped:content-changed";
+        }
+        return cache.put(key, response);
+      },
       delete: (key: Request) => forKey(key).delete(key),
     };
   }
