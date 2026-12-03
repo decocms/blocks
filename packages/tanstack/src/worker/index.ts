@@ -44,11 +44,14 @@
  *   method, the status class, the cache decision (the `X-Cache` the site's
  *   `pageCache` answered with) and the device; nothing when the CMS has no
  *   telemetry.
+ * - Hosted telemetry from the `DECO_SITE_TOKEN` secret the deploy platform
+ *   sets on the Worker, when the site's `createCMS` has `site` but no
+ *   telemetry destination (`applySiteToken`); never in `dev`.
  */
 import { type CMS, matchRoute, type Redirect } from "@decocms/blocks";
 import { readVisitor, serializeVisitor, type Visitor } from "@decocms/blocks/experiments";
 import { recordServerRequest } from "@decocms/blocks/metrics";
-import { reportError } from "@decocms/blocks/telemetry";
+import { applySiteToken, reportError } from "@decocms/blocks/telemetry";
 import { runInScope } from "@decocms/tanstack/scope";
 import { ASSIGNMENTS_HEADER, serializeAssignments } from "../assignments.ts";
 import {
@@ -677,6 +680,10 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
   return {
     async fetch(incoming, env, ctx) {
       const clock = performance.now();
+      if (!dev) {
+        const token = (env as { DECO_SITE_TOKEN?: unknown } | null | undefined)?.DECO_SITE_TOKEN;
+        applySiteToken(cms, typeof token === "string" ? token : undefined);
+      }
       const errors = errorsFor(incoming, ctx);
       let result: Awaited<ReturnType<typeof serve>>;
       try {

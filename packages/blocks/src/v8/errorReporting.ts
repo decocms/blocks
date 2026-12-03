@@ -6,6 +6,8 @@
 import { isResolutionError } from "./errors.ts";
 import { currentTelemetry } from "./telemetry.ts";
 
+export { applySiteToken } from "./telemetry.ts";
+
 export interface ErrorReportContext {
   framework?: "tanstack" | "nextjs";
   source?: "request" | "render" | "action" | "route" | "proxy";

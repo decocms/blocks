@@ -132,6 +132,21 @@ export function resolveDestination(
   };
 }
 
+/** The CMS handle's method that takes the platform's site token (see `applySiteToken`). */
+export const SITE_TOKEN = Symbol.for("decocms.blocks.siteToken");
+
+/**
+ * For the bindings: the deploy platform's site token (on Workers, the
+ * `DECO_SITE_TOKEN` secret the binding reads from its env) turns on hosted
+ * telemetry, as `createCMS({ site, token })` would, only when the site's code
+ * set no destination, didn't pass `telemetry: false` and gave a `site`. Reads
+ * no environment; anything but a `createCMS` handle is ignored.
+ */
+export function applySiteToken(cms: object, token: string | undefined): void {
+  const apply = (cms as Record<symbol, unknown>)[SITE_TOKEN];
+  if (typeof apply === "function") apply.call(cms, token);
+}
+
 export class TelemetryPipeline {
   readonly #destination: Destination;
   #settings: Required<Telemetry> = { ...TELEMETRY_DEFAULTS };

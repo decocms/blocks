@@ -17,6 +17,7 @@ const capture = vi.hoisted(() => ({
 
 vi.mock("@decocms/blocks/telemetry", () => ({
   reportError: capture.report,
+  applySiteToken: () => {},
 }));
 
 beforeEach(() => {

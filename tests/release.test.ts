@@ -69,7 +69,7 @@ const BLOCKS = "@decocms/blocks";
  * importing a newer blocks API (BLOCKS_API_SINCE below).
  */
 const PEER: Record<string, string> = {
-  tanstack: "^8.21.0",
+  tanstack: "^8.24.0",
   nextjs: "^8.21.0",
   "compat-v7": "^8.4.0",
   "apps-algolia": "^8.4.0",
@@ -89,6 +89,7 @@ const BLOCKS_API_SINCE: Record<string, string> = {
 /** New exports on an existing subpath only raise their callers' peer floor. */
 const BLOCKS_SYMBOL_SINCE = [
   { subpath: "@decocms/blocks/fetch", symbol: "reportUpstreamError", since: "8.20.1" },
+  { subpath: "@decocms/blocks/telemetry", symbol: "applySiteToken", since: "8.24.0" },
 ];
 
 function importsSymbol(code: string, subpath: string, symbol: string): boolean {
@@ -406,25 +407,25 @@ describe("scripts/sync-versions.mjs", () => {
       encoding: "utf8",
     });
 
-  it("writes 8.21.0 everywhere, keeps the peer ranges and leaves no workspace: range", () => {
+  it("writes 8.24.0 everywhere, keeps the peer ranges and leaves no workspace: range", () => {
     const root = copyManifests();
-    const r = sync(root, "8.21.0");
+    const r = sync(root, "8.24.0");
     expect(r.stderr).toBe("");
     expect(r.status).toBe(0);
     for (const dir of packageDirs) {
       const m = readManifest(dir, root);
-      expect(m.version).toBe("8.21.0");
+      expect(m.version).toBe("8.24.0");
       expect(JSON.stringify(m)).not.toContain("workspace:");
       if (dir !== "blocks") {
         expect(m.peerDependencies?.[BLOCKS]).toBe(PEER[dir]);
-        expect(m.devDependencies?.[BLOCKS]).toBe("8.21.0");
+        expect(m.devDependencies?.[BLOCKS]).toBe("8.24.0");
       }
     }
   });
 
   it("keeps each peer floor on a later lockstep release", () => {
     const root = copyManifests();
-    expect(sync(root, "8.21.1").status).toBe(0);
+    expect(sync(root, "8.24.1").status).toBe(0);
     for (const dir of Object.keys(PEER)) {
       expect(readManifest(dir, root).peerDependencies?.[BLOCKS]).toBe(PEER[dir]);
     }
@@ -434,9 +435,18 @@ describe("scripts/sync-versions.mjs", () => {
     const root = copyManifests();
     const r = sync(root, "8.20.2");
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.21.0"');
+    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.24.0"');
     expect(r.stderr).toContain('nextjs: peer @decocms/blocks "^8.21.0"');
     expect(r.stderr).not.toContain("apps-shopify:");
+    expect(readManifest("blocks", root).version).toBe("0.0.0");
+  });
+
+  it("refuses the release before applySiteToken for the TanStack binding alone", () => {
+    const root = copyManifests();
+    const r = sync(root, "8.23.1");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.24.0"');
+    expect(r.stderr).not.toContain("nextjs:");
     expect(readManifest("blocks", root).version).toBe("0.0.0");
   });
 
@@ -445,7 +455,7 @@ describe("scripts/sync-versions.mjs", () => {
     const r = sync(root, "8.20.0");
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('apps-shopify: peer @decocms/blocks "^8.20.1"');
-    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.21.0"');
+    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.24.0"');
     expect(r.stderr).toContain('nextjs: peer @decocms/blocks "^8.21.0"');
     for (const dir of Object.keys(PEER).filter(
       (dir) => !["apps-shopify", "tanstack", "nextjs"].includes(dir),
@@ -463,7 +473,7 @@ describe("scripts/sync-versions.mjs", () => {
     const r = sync(root, version);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('apps-vtex: peer @decocms/blocks "^8.4.0"');
-    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.21.0"');
+    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.24.0"');
     expect(readManifest("blocks", root).version).toBe("0.0.0");
   });
 
@@ -476,7 +486,7 @@ describe("scripts/sync-versions.mjs", () => {
     const root = copyManifests();
     const r = sync(root, version);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.21.0"');
+    expect(r.stderr).toContain('tanstack: peer @decocms/blocks "^8.24.0"');
     expect(r.stderr).toContain('nextjs: peer @decocms/blocks "^8.21.0"');
     expect(r.stderr).not.toContain("apps-vtex:");
     expect(r.stderr).not.toContain("compat-v7:");

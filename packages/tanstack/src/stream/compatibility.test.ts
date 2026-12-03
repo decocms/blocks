@@ -14,6 +14,7 @@ vi.mock("@tanstack/react-router/ssr/server", () => ({
 vi.mock("react-dom/server.edge", () => ({ renderToReadableStream: renderer }));
 vi.mock("@decocms/blocks/telemetry", () => ({
   reportError: async () => {},
+  applySiteToken: () => {},
 }));
 
 it("imports with old SSR capabilities, preserves the ordinary Worker, and rejects only the new handler clearly", async () => {
