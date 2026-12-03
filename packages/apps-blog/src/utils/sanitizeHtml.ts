@@ -1,20 +1,22 @@
+import { hardSanitize } from "./hardSanitize";
+
 /**
- * Lightweight allowlist-based HTML sanitizer that works in both server (SSR)
- * and browser contexts without external dependencies.
+ * Allowlist-based HTML sanitizer for CMS-provided markup, usable in both server
+ * (SSR) and browser contexts without external dependencies.
  *
- * Strips the most dangerous XSS vectors from CMS-provided HTML:
- *  - <script> and <style> blocks
- *  - Inline event-handler attributes (on*)
- *  - javascript: and data: protocol values in href/src/action attributes
+ * This now delegates to `hardSanitize`. The previous lightweight implementation
+ * only stripped `<script>`/`<style>` pairs and whitespace-prefixed `on*`
+ * handlers, which is bypassable: a mangled close tag (`</script/x>`,
+ * `</script foo>`) left the opening `<script>` intact, and `<svg/onload=…>` or
+ * `<img/onerror=…>` slipped past both the element and handler filters because
+ * `/` is an attribute separator the regex did not treat as whitespace. Every
+ * block that renders rich text (`Paragraph`, `Heading`, `List`, `Callout`, …)
+ * reaches this sink with caller-controlled props via `/deco/render`, so the
+ * weaker variant was a reflected-XSS primitive. Delegating keeps one audited
+ * sanitizer behind this stable export.
  */
 export function sanitizeHtml(raw: string | null | undefined): string {
-  if (!raw) return "";
-  return raw
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, "")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, "")
-    .replace(/\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\b(href|src|action)\s*=\s*"(?:javascript|data)[^"]*"/gi, '$1="#"')
-    .replace(/\b(href|src|action)\s*=\s*'(?:javascript|data)[^']*'/gi, "$1='#'");
+  return hardSanitize(raw);
 }
 
 /**
