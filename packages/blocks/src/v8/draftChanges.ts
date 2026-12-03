@@ -135,6 +135,9 @@ export function siteLessDraftAllowed(
   if (origin === null) return true;
   const host = new URL(origin).hostname;
   if (host === LOCAL_STUDIO_HOST || isLoopbackDomain(host)) return true;
+  // ponytail: "local" is the request URL's host. A server that builds it from
+  // any Host header a client sends can be told "localhost"; a Worker routes by
+  // host, so it can't. Bind the site (`createCMS({ site })`) to close that.
   try {
     return isLoopbackDomain(new URL(requestUrl).hostname.toLowerCase());
   } catch {
