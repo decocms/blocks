@@ -181,7 +181,8 @@ class CMSInstance {
     if (typeof options.releaseCheck === "string") {
       await this.#store.waitForCheck(options.releaseCheck);
     }
-    return (await this.#previewAllowed(request)) ? version : null;
+    if (!(await this.#previewAllowed(request))) return null;
+    return this.#store.versionAllowedFor(version.version, request.url) ? version : null;
   }
 
   /** A release check for one draft request (see `ContentStore.checkRelease`); it counts as the background's too. */

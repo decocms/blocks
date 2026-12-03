@@ -18,6 +18,7 @@ import {
   fetchDraft,
   LOCAL_VERSION,
   overlayDraft,
+  siteLessDraftAllowed,
 } from "./draftChanges.ts";
 import { errors, isResolutionError } from "./errors.ts";
 import {
@@ -92,9 +93,19 @@ export class ContentStore {
   ) {
     this.#source = source;
     this.#site = site ?? (isHostedSource(source) ? source.site : undefined);
-    // ponytail: a store with bundled content knows no site, so it can't tell
-    // its own draft from another site's; binding it needs a site id option.
     this.#draftHosts = draftHosts;
+  }
+
+  /**
+   * Whether a request to `requestUrl` may read the version it names. A store
+   * with a site binds drafts to it (`fetchDraft`); one without (bundled
+   * content) can't tell its own draft from another site's, so it takes a
+   * public host's draft only for a local request (`siteLessDraftAllowed`).
+   */
+  versionAllowedFor(version: string, requestUrl: string): boolean {
+    if (this.#site !== undefined) return true;
+    const pointer = parseDraftPointer(version);
+    return pointer === null || siteLessDraftAllowed(pointer, requestUrl, this.#draftHosts);
   }
 
   /** Whether the source can change while the process runs (hosted, or a loader with `update()`). */

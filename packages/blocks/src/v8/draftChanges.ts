@@ -11,7 +11,9 @@
  *   `/sites/<site>/drafts/<slug>/index.json` (`{ names: [...] }`, the names
  *   the draft holds); any other path fails. With `createCMS({ site })`, the
  *   `<site>` must be that site: a draft renders with this site's settings and
- *   secrets, so another site's draft never does. Its version is opaque (it
+ *   secrets, so another site's draft never does. Without a site,
+ *   `cms.readVersion` names a draft on a public draft host only for a local
+ *   request (`siteLessDraftAllowed`). Its version is opaque (it
  *   changes with every save, so the preview reloads).
  * - A draft read is one wave: the draft index, then every file it names
  *   (`<folder><file>`, the file being the name's `encodeURIComponent` plus
@@ -60,7 +62,7 @@ export const DELIVERY_DRAFT_HOST = "delivery.decocms.com";
  * port and plain `http` are allowed.
  */
 export const DEFAULT_DRAFT_HOSTS: readonly string[] = [
-  "local.studio.decocms.com", // the Studio dev origin (https, with a port)
+  "local.studio.decocms.com", // the Studio dev origin (https, with a port); LOCAL_STUDIO_HOST
   "localhost",
   "127.0.0.1",
   ".localhost",
@@ -109,8 +111,35 @@ export function previewApiOrigin(
   );
   if (domain === undefined) return null;
   const insecure = isLoopbackDomain(domain);
-  if (port !== undefined && !insecure && domain !== "local.studio.decocms.com") return null;
+  if (port !== undefined && !insecure && domain !== LOCAL_STUDIO_HOST) return null;
   return `${insecure ? "http" : "https"}://${host}${port === undefined ? "" : `:${port}`}`;
+}
+
+/** The Studio dev origin: it resolves to this machine, so a draft there never leaves it. */
+const LOCAL_STUDIO_HOST = "local.studio.decocms.com";
+
+/**
+ * Whether a CMS that knows no site (`createCMS({ site })` left out, bundled
+ * content) may read the draft a pointer names for a request to `requestUrl`.
+ * Without a site it can't tell its own draft from another site's, so a draft
+ * on a public draft host (the delivery CDN) is read only for a local request
+ * (a dev server); one on a local draft host always. A host no draft host
+ * admits is left to the read, which refuses it.
+ */
+export function siteLessDraftAllowed(
+  pointer: DraftPointer,
+  requestUrl: string,
+  domains: readonly string[] = DEFAULT_DRAFT_HOSTS,
+): boolean {
+  const origin = previewApiOrigin(pointer.host, domains);
+  if (origin === null) return true;
+  const host = new URL(origin).hostname;
+  if (host === LOCAL_STUDIO_HOST || isLoopbackDomain(host)) return true;
+  try {
+    return isLoopbackDomain(new URL(requestUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 function isLoopbackDomain(domain: string): boolean {

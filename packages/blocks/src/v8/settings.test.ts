@@ -363,7 +363,7 @@ describe("cms.settings(): always the release in memory", () => {
   });
 
   it("a draft that changes CMS changes neither the settings, nor its own preview gating", async () => {
-    const release = withHosts(["staging.example.com"], "rev-1", { analytics: { enabled: true } });
+    const release = withHosts(["localhost"], "rev-1", { analytics: { enabled: true } });
     const studio = fakeStudio();
     vi.stubGlobal("fetch", vi.fn(studio.fetch));
     const pointer = studio.draft({
@@ -382,11 +382,12 @@ describe("cms.settings(): always the release in memory", () => {
       .resolve<{ preview: unknown }>("CMS", { run: false });
     expect(saved?.preview).toEqual({ hosts: ["*"] }); // the draft has it…
     const settings = await cms.settings(); // …the settings don't
-    expect(settings.preview.hosts).toEqual(["staging.example.com"]);
+    expect(settings.preview.hosts).toEqual(["localhost"]);
     expect(settings.analytics.enabled).toBe(true);
     const link = `?__draft=${encodeURIComponent(pointer)}`;
-    expect(await cms.draftPointer(request(`https://store.example.com/${link}`))).toBeNull();
-    expect(await cms.draftPointer(request(`https://staging.example.com/${link}`))).toBe(pointer);
+    // A local host the release doesn't list: the list, not the draft, decides.
+    expect(await cms.draftPointer(request(`http://127.0.0.1/${link}`))).toBeNull();
+    expect(await cms.draftPointer(request(`http://localhost/${link}`))).toBe(pointer);
   });
 
   it("a draft that changes CMS doesn't change telemetry", async () => {

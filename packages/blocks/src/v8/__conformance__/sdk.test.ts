@@ -1485,18 +1485,18 @@ describe("RD-02 / RD-04 the draft client works like the release client", () => {
     const cms = createCMS({
       blocks: docsBlocks(),
       content: docsSnapshot(),
-      preview: { hosts: ["s"] },
+      preview: { hosts: ["localhost"] },
     });
     const pick = async (request: Request) => {
       const pointer = await cms.draftPointer(request);
       return pointer ? cms.forDraft(pointer) : cms.forRelease();
     };
-    const link = `https://s/?__draft=${encodeURIComponent(pointer)}`;
+    const link = `http://localhost/?__draft=${encodeURIComponent(pointer)}`;
     const [d] = await (await pick(new Request(link))).resolve<{
       title: string;
     }>("SummerSEO");
     expect(d?.title).toBe("Draft!");
-    const [r] = await (await pick(new Request("https://s/"))).resolve<{ title: string }>(
+    const [r] = await (await pick(new Request("http://localhost/"))).resolve<{ title: string }>(
       "SummerSEO",
     );
     expect(r?.title).toBe("Sunny!");
