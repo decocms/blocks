@@ -49,6 +49,20 @@ describe("withUntrustedResolveInput", () => {
     expect(await resolveDeferred(thunk as any)).toEqual({ leaked: true });
   });
 
+  it("refuses a doubled `.ts.ts` suffix that resolves to the same loader", async () => {
+    // A registry entry keyed with a `.ts` suffix is reachable as `.ts.ts`
+    // (the dispatch fallback strips one extension). The server-only gate must
+    // canonicalize the same way, or request input bypasses it.
+    registerCommerceLoaders({ "probe/actions/secret.ts": secret });
+    registerServerOnlyResolveTypes(["probe/actions/secret.ts"]);
+    await expect(
+      withUntrustedResolveInput(() =>
+        resolveValue({ __resolveType: "probe/actions/secret.ts.ts" }),
+      ),
+    ).rejects.toThrow(/server-only/);
+    expect(secret).not.toHaveBeenCalled();
+  });
+
   it("ignores the persistent/app scope split for enforcement", async () => {
     clearServerOnlyResolveTypes("persistent");
     registerServerOnlyResolveTypes(["probe/actions/secret"], "app");
