@@ -168,12 +168,33 @@ export async function configure(
 		manifest,
 		state: { config },
 		middleware: vtexMiddleware,
-		// Generic Master Data CRUD takes a caller-chosen entity and runs with the
-		// store's appKey/appToken: over HTTP it would expose any entity (e.g.
-		// `searchDocumentsFull({ acronym: "CL" })` dumps customer PII). Same
-		// policy as PRIVILEGED_ACTIONS in blocks-cli's generate-invoke.ts, for
-		// the /deco/invoke surface. Server-side code can still call it.
-		serverOnly: ["vtex/actions/masterData"],
+		// Loaders/actions that run with the store's appKey/appToken and take a
+		// caller-chosen identity selector. Over the unauthenticated `/deco/invoke`
+		// (and `/deco/render` / deferred `/_serverFn`) surface these are a BOLA:
+		// the identity comes from the store credential, not the caller's session,
+		// so request input picks whose data is returned. Server-side code (SSR
+		// loaders, the sanctioned `invoke.gen.ts` server fns) still calls them by
+		// direct import — only the untrusted resolve/dispatch path is refused.
+		//
+		//   - `vtex/actions/masterData`: generic Master Data CRUD; a caller-chosen
+		//     entity dumps PII (e.g. `searchDocumentsFull({ acronym: "CL" })`).
+		//   - `vtex/loaders/profile/getProfileByEmail`: returns a checkout profile
+		//     for ANY e-mail (name, address book, masked CPF/phone) with no auth.
+		//   - `vtex/loaders/profile/getCurrentProfile`: full profile for a cookie;
+		//     only the owner's data, but still PII — keep it off the public door.
+		//   - `vtex/loaders/orders`: order history/detail keyed by caller-supplied
+		//     `clientEmail`/`orderId` (listOrders, getOrderById, getOrderPlaced).
+		//
+		// Same policy as PRIVILEGED_ACTIONS in blocks-cli's generate-invoke.ts.
+		// Note: `vtex/loaders/address/getAddressByPostalCode` (public CEP lookup)
+		// and `vtex/loaders/profile/passwordLastUpdate` are deliberately NOT here
+		// — they are client-callable and expose no third-party PII.
+		serverOnly: [
+			"vtex/actions/masterData",
+			"vtex/loaders/profile/getProfileByEmail",
+			"vtex/loaders/profile/getCurrentProfile",
+			"vtex/loaders/orders",
+		],
 	};
 }
 
