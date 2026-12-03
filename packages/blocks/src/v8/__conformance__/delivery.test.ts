@@ -644,6 +644,9 @@ describe("draft previews", () => {
     expect(await bundled.readVersion(link("https://www.example.com"))).toBeNull();
     expect((await bundled.readVersion(link("http://localhost:3000")))?.version).toBe(pointer);
     expect((await bundled.readVersion(link("http://[::1]:3000")))?.version).toBe(pointer);
+    // No cookie for a draft readVersion refuses.
+    expect(await bundled.draftCookie(link("https://www.example.com"))).toBeNull();
+    expect(await bundled.draftCookie(link("http://localhost:3000"))).not.toBeNull();
     expect(api.requests.map((r) => r.url).filter((url) => url.includes("/drafts/"))).toEqual([]);
     resetForTests();
     const hosted = cmsOf({ site: SITE });
@@ -1634,7 +1637,8 @@ describe("hosted-drafts", () => {
 
   it("HD-10: __deco_draft is the cookie draftCookie writes and draftPointer reads", async () => {
     const set = await draftCookie(
-      new Request(`https://s.example/?__draft=${encodeURIComponent(POINTER)}`),
+      // A local request: with no site, a delivery CDN draft is local-only (DP-6d).
+      new Request(`http://localhost:3000/?__draft=${encodeURIComponent(POINTER)}`),
     );
     expect(set?.startsWith(`${DRAFT_COOKIE}=`)).toBe(true);
   });

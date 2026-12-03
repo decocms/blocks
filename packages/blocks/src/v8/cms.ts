@@ -196,6 +196,9 @@ class CMSInstance {
     if (cookie === null) return null;
     // Ending a preview is allowed anywhere, so a cookie set before a host was removed still goes.
     if (endsPreview(request)) return cookie;
+    // The cookie names the link's version: set only for one `readVersion` would take.
+    const version = readVersion(request);
+    if (version === null || !this.#store.versionAllowedFor(version.version, request.url)) return null;
     return (await this.#previewAllowed(request)) ? cookie : null;
   }
 
