@@ -493,9 +493,11 @@ export interface CMS {
   forRelease(): Client;
   /**
    * A client reading the draft a pointer names: `cms.client({ version: pointer })`.
-   * Its changes are fetched from a draft host (`*.decocms.com` and loopback by
-   * default; `createCMS({ preview: { draftHosts } })` replaces the list) and
-   * laid over this server's production content.
+   * Its changes are fetched from a draft host (`delivery.decocms.com`, the
+   * Studio dev origin and loopback by default; `createCMS({ preview: {
+   * draftHosts } })` replaces the list) and laid over this server's
+   * production content. It doesn't look at the request: take a request's
+   * pointer from `readVersion`, which checks it.
    */
   forDraft(pointer: string, options?: ReleaseCheckOptions): Client;
   /**
@@ -531,7 +533,9 @@ export interface CMS {
    * writes into the release metadata, plus `createCMS`'s `preview.hosts`;
    * every host while the site has published no list, or without `site` and
    * `preview.hosts`; no host while the metadata can't be read, besides
-   * `preview.hosts`), and for a value that doesn't parse (ignored,
+   * `preview.hosts`), for a draft on a public draft host when this CMS
+   * knows no site (bundled content) and the request isn't local (a loopback
+   * host: a dev server), and for a value that doesn't parse (ignored,
    * as if absent): in each case the request gets the current release. A
    * draft and an older release's id are both checked against the current
    * release's list.

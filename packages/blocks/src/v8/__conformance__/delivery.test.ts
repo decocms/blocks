@@ -634,6 +634,25 @@ describe("draft previews", () => {
     expect(await failed(otherLoader.forDraft(pointer))).toEqual(FAILED);
   });
 
+  it("DP-6d: without a site, readVersion names a delivery CDN draft only for a local request; with one, the site binds it", async () => {
+    const api = await deliveryApi();
+    api.previewHosts(["www.example.com", "localhost", "[::1]"]);
+    const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
+    const link = (origin: string) =>
+      new Request(`${origin}/?__draft=${encodeURIComponent(pointer)}`);
+    const bundled = cmsOf();
+    expect(await bundled.readVersion(link("https://www.example.com"))).toBeNull();
+    expect((await bundled.readVersion(link("http://localhost:3000")))?.version).toBe(pointer);
+    expect((await bundled.readVersion(link("http://[::1]:3000")))?.version).toBe(pointer);
+    // No cookie for a draft readVersion refuses.
+    expect(await bundled.draftCookie(link("https://www.example.com"))).toBeNull();
+    expect(await bundled.draftCookie(link("http://localhost:3000"))).not.toBeNull();
+    expect(api.requests.map((r) => r.url).filter((url) => url.includes("/drafts/"))).toEqual([]);
+    resetForTests();
+    const hosted = cmsOf({ site: SITE });
+    expect((await hosted.readVersion(link("https://www.example.com")))?.version).toBe(pointer);
+  });
+
   it("DP-6: createCMS({ preview: { draftHosts } }) replaces the default list; no environment variable does; content can't widen it", async () => {
     const api = await deliveryApi();
     const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
@@ -1554,15 +1573,15 @@ describe("hosted-drafts", () => {
   });
 
   it("HD-5: draftPointer reads ?__draft= or the cookie; draftCookie only answers ?__draft=", async () => {
-    const fromUrl = new Request(`https://s.example/?__draft=${encodeURIComponent(POINTER)}`);
+    const fromUrl = new Request(`http://localhost/?__draft=${encodeURIComponent(POINTER)}`);
     expect(await draftPointer(fromUrl)).toBe(POINTER);
     expect(await draftCookie(fromUrl)).toMatch(new RegExp(`^${DRAFT_COOKIE}=`));
-    const fromCookie = new Request("https://s.example/", {
+    const fromCookie = new Request("http://localhost/", {
       headers: { cookie: `${DRAFT_COOKIE}=${encodeURIComponent(POINTER)}` },
     });
     expect(await draftPointer(fromCookie)).toBe(POINTER);
     expect(await draftCookie(fromCookie)).toBeNull();
-    const plain = new Request("https://s.example/");
+    const plain = new Request("http://localhost/");
     expect(await draftPointer(plain)).toBeNull();
     expect(await draftCookie(plain)).toBeNull();
   });
@@ -1618,7 +1637,8 @@ describe("hosted-drafts", () => {
 
   it("HD-10: __deco_draft is the cookie draftCookie writes and draftPointer reads", async () => {
     const set = await draftCookie(
-      new Request(`https://s.example/?__draft=${encodeURIComponent(POINTER)}`),
+      // A local request: with no site, a delivery CDN draft is local-only (DP-6d).
+      new Request(`http://localhost:3000/?__draft=${encodeURIComponent(POINTER)}`),
     );
     expect(set?.startsWith(`${DRAFT_COOKIE}=`)).toBe(true);
   });
@@ -1811,11 +1831,13 @@ describe("preview hosts in the release metadata", () => {
   });
 
   it("PH-5: with no remote site, previews are allowed on every host, unless createCMS's preview.hosts lists hosts; with a site, that list adds to the release's", async () => {
-    // Bundled content, no site, no list: every host, no fetch.
+    // Bundled content, no site, no list: every host, no fetch; a delivery
+    // CDN draft only on a local one (no site to bind it to, DP-6d).
     const api = await deliveryApi();
     const open = createCMS({ blocks: docsBlocks(), content: unhashedSnapshot() });
     for (const host of ["localhost:3000", "staging.example.com", "www.example.com"]) {
-      expect(await open.draftPointer(link(host)), host).toBe(POINTER);
+      const local = host.startsWith("localhost");
+      expect(await open.draftPointer(link(host)), host).toBe(local ? POINTER : null);
     }
     expect((await open.settings()).preview.hosts).toEqual(["*"]);
     expect(api.latestFetches()).toBe(0);

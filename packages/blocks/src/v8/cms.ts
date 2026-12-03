@@ -181,7 +181,8 @@ class CMSInstance {
     if (typeof options.releaseCheck === "string") {
       await this.#store.waitForCheck(options.releaseCheck);
     }
-    return (await this.#previewAllowed(request)) ? version : null;
+    if (!(await this.#previewAllowed(request))) return null;
+    return this.#store.versionAllowedFor(version.version, request.url) ? version : null;
   }
 
   /** A release check for one draft request (see `ContentStore.checkRelease`); it counts as the background's too. */
@@ -195,6 +196,9 @@ class CMSInstance {
     if (cookie === null) return null;
     // Ending a preview is allowed anywhere, so a cookie set before a host was removed still goes.
     if (endsPreview(request)) return cookie;
+    // The cookie names the link's version: set only for one `readVersion` would take.
+    const version = readVersion(request);
+    if (version === null || !this.#store.versionAllowedFor(version.version, request.url)) return null;
     return (await this.#previewAllowed(request)) ? cookie : null;
   }
 
