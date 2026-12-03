@@ -695,7 +695,7 @@ export function clearCommerceLoaders(): void {
  * extension-stripped key so existing content keeps resolving after a migration.
  */
 export function getCommerceLoader(resolveType: string): CommerceLoader | undefined {
-  return commerceLoaders[resolveType] ?? commerceLoaders[resolveType.replace(/\.tsx?$/, "")];
+  return commerceLoaders[resolveType] ?? commerceLoaders[stripResolveTypeExt(resolveType)];
 }
 
 // ---------------------------------------------------------------------------
@@ -726,7 +726,14 @@ const serverOnlyResolveTypes: Record<ServerOnlyScope, Set<string>> = {
   persistent: G.__deco.serverOnlyResolveTypesPersistent,
 };
 
-const stripResolveTypeExt = (key: string) => key.replace(/\.tsx?$/, "");
+// Strip EVERY trailing `.ts`/`.tsx` extension, not just one. A resolve type
+// may carry a doubled suffix (`…searchDocumentsFull.ts.ts`); a single-pass
+// strip leaves a residual `.ts` that still resolves to the loader (the dispatch
+// fallback also strips one) but no longer matches the extension-free key stored
+// in the server-only set — so the server-only gate was bypassable from request
+// input. Collapsing all trailing extensions keeps registration and lookup on
+// the same canonical key.
+const stripResolveTypeExt = (key: string) => key.replace(/(?:\.tsx?)+$/, "");
 
 /** Mark resolve types as server-only. Matching ignores a `.ts`/`.tsx` suffix. */
 export function registerServerOnlyResolveTypes(
