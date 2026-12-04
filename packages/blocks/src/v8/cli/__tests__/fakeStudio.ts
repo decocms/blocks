@@ -8,7 +8,10 @@
  * conflict payload from the save's own read, all-or-nothing saves, and
  * publish as latest ⊕ draft, and the content handler's caps on one
  * `blocks.apply` (names per call, bytes per block). Failures are injected
- * per route.
+ * per route. It also answers what the CLI asks Studio to place a site (the
+ * person's orgs, `/api/_me/organizations`, and each org's projects through
+ * the management MCP, `/api/<org>/mcp/self`) and serves the same content API
+ * as the deco Editor would, at `/editor/api/<org>/<site>/cms/…`.
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
@@ -22,6 +25,13 @@ import { indexEntry } from "../../blockMeta";
 export const SITE = "store";
 export const TOKEN = "tok_test";
 export const USER = "usr_me";
+export const ORG = "acme";
+
+/** A Studio project as `COLLECTION_VIRTUAL_MCP_LIST` lists it. */
+export interface FakeProject {
+  id: string;
+  metadata: Record<string, unknown> | null;
+}
 
 type Blocks = Record<string, unknown>;
 
@@ -93,8 +103,14 @@ export interface FakeStudio {
   studioUrl: string;
   /** `DECO_DELIVERY_URL`. */
   deliveryUrl: string;
+  /** `DECO_EDITOR_URL`: the deco Editor's API, on the same server. */
+  editorUrl: string;
   /** The env a CLI run needs: both URLs and the token. */
   env: Record<string, string>;
+  /** The person's orgs (slug → projects). Default: `acme` with one project of `SITE`, Editor v8 off. */
+  orgs: Map<string, FakeProject[]>;
+  /** Answer `mcp/self` as one SSE event instead of JSON. */
+  sse: boolean;
   requests: Recorded[];
   revisions: Map<string, { blocks: Blocks; meta: Record<string, unknown>; sequence: number }>;
   latest: string | null;
@@ -239,6 +255,9 @@ export async function startFakeStudio(): Promise<FakeStudio> {
     beforeApply: null,
     studioUrl: "",
     deliveryUrl: "",
+    editorUrl: "",
+    orgs: new Map([[ORG, [{ id: "prj_store", metadata: { siteSlug: SITE } }]]]),
+    sse: false,
     env: {},
     get requests() {
       return state.requests;
@@ -373,13 +392,53 @@ export async function startFakeStudio(): Promise<FakeStudio> {
         return send(404, { error: "not found" });
       }
 
-      // The Studio API.
+      // Studio's org and project lists (the management MCP).
+      if (url.pathname === "/api/_me/organizations") {
+        if (answerInjected("ORGS")) return;
+        if (req.headers.authorization !== `Bearer ${TOKEN}`)
+          return send(401, { error: "Unauthorized" });
+        const organizations = [...fake.orgs.keys()].map((slug) => ({
+          id: `org_${slug}`,
+          slug,
+          name: slug,
+        }));
+        return send(200, { organizations });
+      }
+      const self = /^\/api\/([^/]+)\/mcp\/self$/.exec(url.pathname);
+      if (self && req.method === "POST") {
+        if (answerInjected("PROJECTS")) return;
+        if (req.headers.authorization !== `Bearer ${TOKEN}`)
+          return send(401, { error: "Unauthorized" });
+        const org = decodeURIComponent(self[1]!);
+        const rpc = JSON.parse(body);
+        const projects = fake.orgs.get(org);
+        const answer = {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result:
+            projects && rpc.params?.name === "COLLECTION_VIRTUAL_MCP_LIST"
+              ? { structuredContent: { items: projects } }
+              : { isError: true, content: [{ type: "text", text: "forbidden" }] },
+        };
+        if (!fake.sse) return send(200, answer);
+        res.setHeader("content-type", "text/event-stream");
+        return res.end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
+      }
+
+      // The content API: Studio's (`/api/cms/<site>`) or the deco Editor's
+      // (`/editor/api/<org>/<site>/cms`, the same paths and answers).
       // Studio's gate order (contract §4.1): 401, then the site (its org is Studio's).
-      const route = /^\/api\/cms\/([^/]+)(\/.*)?$/.exec(url.pathname);
+      const studioRoute = /^\/api\/cms\/([^/]+)(\/.*)?$/.exec(url.pathname);
+      const editorRoute = /^\/editor\/api\/([^/]+)\/([^/]+)\/cms(\/.*)?$/.exec(url.pathname);
+      const route =
+        studioRoute ?? (editorRoute && [editorRoute[0], editorRoute[2], editorRoute[3]]);
       if (!route) return send(404, { error: "no route", code: "not_found" });
       if (req.headers.authorization !== `Bearer ${TOKEN}`)
         return send(401, { error: "Unauthorized" });
-      if (decodeURIComponent(route[1]!) !== SITE)
+      if (
+        decodeURIComponent(route[1]!) !== SITE ||
+        (editorRoute && !fake.orgs.has(decodeURIComponent(editorRoute[1]!)))
+      )
         return send(404, { error: "Site not found", code: "site_not_found" });
       const rest = route[2] ?? "";
       const key = `${req.method} ${rest}`;
@@ -396,6 +455,8 @@ export async function startFakeStudio(): Promise<FakeStudio> {
               createdBy,
               via,
               createdAt,
+              // The deco Editor's rows carry its own fields too.
+              ...(editorRoute ? { label: null, color: "#00ff00" } : {}),
             }));
           return send(200, { drafts });
         }
@@ -496,6 +557,7 @@ export async function startFakeStudio(): Promise<FakeStudio> {
   const { port } = server.address() as AddressInfo;
   fake.studioUrl = `http://127.0.0.1:${port}`;
   fake.deliveryUrl = `http://127.0.0.1:${port}/cdn`;
+  fake.editorUrl = `http://127.0.0.1:${port}/editor`;
   fake.env = {
     DECO_STUDIO_URL: fake.studioUrl,
     DECO_DELIVERY_URL: fake.deliveryUrl,

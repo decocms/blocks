@@ -116,7 +116,10 @@ Every command takes --json (one JSON object on stdout) and --color or --no-color
 Site: DECO_SITE, from the environment, else .env, .dev.vars, then vars.DECO_SITE in
 wrangler.jsonc, wrangler.json or wrangler.toml (in the folder that contains .deco/).
 Studio: DECO_STUDIO_URL (default https://studio.decocms.com); token: DECO_TOKEN, else
-npx decocms auth token. Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
+npx decocms auth token. A site whose Studio project has "Editor v8" on keeps its drafts
+and releases in the deco Editor: DECO_EDITOR_URL (default https://editor.decocms.com),
+the Studio login only (no DECO_TOKEN); DECO_ORG names the site's org (else it is looked
+up). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
 5 busy (run again), 64 usage.`;
 
 export type ParsedFlags = Record<string, string | boolean | string[]>;

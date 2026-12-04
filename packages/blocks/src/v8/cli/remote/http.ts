@@ -1,6 +1,8 @@
 /**
- * The two services the remote commands talk to: the Studio content API (the
- * only writer, site-keyed at `/api/cms/<site>`) and the public CDN
+ * The two services the remote commands talk to: the content API (the only
+ * writer: Studio's, site-keyed at `/api/cms/<site>`, or the deco Editor's
+ * Studio-compatible one at `/api/<org>/<site>/cms` for a site with "Editor
+ * v8" on, see `backend.ts`) and the public CDN
  * (`latest.json`, the revision index; `blocks/<hash>.json`; `revisions/<id>/index.json`;
  * draft folders; read with no credential). Every
  * answer is mapped to an exit code here (spec: cli › Exit codes); the CLI
@@ -23,7 +25,7 @@ function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
-function networkError(what: string, error: unknown): CliError {
+export function networkError(what: string, error: unknown): CliError {
   const why = isTimeout(error)
     ? "timed out"
     : `unreachable (${(error as Error)?.message ?? error})`;
@@ -67,9 +69,26 @@ export interface ReleasesPage {
   nextCursor: string | null;
 }
 
-export type PublishResult =
+/** The deco Editor's answer when the CDN purge of latest.json failed after a publish. */
+export interface PurgeOutcome {
+  ok: boolean;
+  error?: string;
+}
+
+export type PublishResult = (
   | { result: "published"; revision: string; previous: string | null; draftEmptied: boolean }
-  | { result: "up-to-date"; revision: string | null; draftEmptied: boolean };
+  | { result: "up-to-date"; revision: string | null; draftEmptied: boolean }
+) & { purge?: PurgeOutcome };
+
+/** The warning for a publish or rollback whose CDN purge failed, or `null`. */
+export function purgeWarning(answer: { purge?: PurgeOutcome } | null | undefined): string | null {
+  const purge = answer?.purge;
+  if (purge?.ok !== false) return null;
+  return (
+    `the CDN purge of latest.json failed${purge.error ? ` (${purge.error})` : ""}: ` +
+    "the site may serve the previous version for up to 1 h; publishing again retries the purge"
+  );
+}
 
 /** A JSON-RPC error answer of `blocks.apply`. */
 export class RpcError extends Error {
@@ -77,6 +96,8 @@ export class RpcError extends Error {
     readonly code: number,
     message: string,
     readonly data: unknown,
+    /** Who answered: "Studio" or "deco Editor". */
+    readonly service = "Studio",
   ) {
     super(message);
   }
@@ -87,6 +108,11 @@ export interface StudioOptions {
   site: string;
   token: () => Promise<string>;
   fetch?: Fetch;
+  /**
+   * The content API root and the service that answers there, asked for once,
+   * at the first request (`resolveBackend`). Default: Studio's, `root`.
+   */
+  root?: () => Promise<{ root: string; service: string }>;
 }
 
 export interface ApplyParams {
@@ -121,23 +147,35 @@ export function exitCodeForRpc(code: number): number {
 export class Studio {
   readonly #options: StudioOptions;
   readonly #fetch: Fetch;
+  #target: Promise<{ root: string; service: string }> | undefined;
 
   constructor(options: StudioOptions) {
     this.#options = options;
     this.#fetch = options.fetch ?? fetch;
   }
 
-  /** The site's API root, `<studio>/api/cms/<site>` (Studio finds the site's org). */
+  /** Studio's API root for the site, `<studio>/api/cms/<site>` (Studio finds the site's org). */
   get root(): string {
     const { base, site } = this.#options;
     return `${base}/api/cms/${encodeURIComponent(site)}`;
+  }
+
+  /** Where requests go and who answers there: the `root` option's, else Studio's. */
+  #resolveTarget(): Promise<{ root: string; service: string }> {
+    this.#target ??= this.#options.root
+      ? this.#options.root()
+      : Promise.resolve({ root: this.root, service: "Studio" });
+    return this.#target;
   }
 
   async #request(
     method: string,
     path: string,
     body?: { json: unknown } | { bytes: Uint8Array | string },
-  ): Promise<{ status: number; json: any }> {
+  ): Promise<{ status: number; json: any; service: string }> {
+    // The root first: an API key is refused before it is sent anywhere it isn't taken.
+    const target = await this.#resolveTarget();
+    const { service } = target;
     const token = await this.#options.token();
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`,
@@ -152,7 +190,7 @@ export class Studio {
     let response: Response;
     let text: string;
     try {
-      response = await this.#fetch(`${this.root}${path}`, {
+      response = await this.#fetch(`${target.root}${path}`, {
         method,
         headers,
         body: payload,
@@ -160,7 +198,7 @@ export class Studio {
       });
       text = await response.text();
     } catch (error) {
-      throw networkError(`Studio (${this.#options.base})`, error);
+      throw networkError(`${service} (${new URL(target.root).origin})`, error);
     }
     let json: any;
     try {
@@ -181,13 +219,13 @@ export class Studio {
         exitCode === EXIT.auth && response.status === 401
           ? " (check DECO_TOKEN, or log in again with npx decocms auth login)"
           : "";
-      throw new CliError(`Studio answered ${response.status}: ${message}${hint}`, {
+      throw new CliError(`${service} answered ${response.status}: ${message}${hint}`, {
         exitCode,
         code: code ?? (exitCode === EXIT.auth ? "unauthorized" : `http_${response.status}`),
         details: { status: response.status },
       });
     }
-    return { status: response.status, json };
+    return { status: response.status, json, service };
   }
 
   static draftPath(name: string): string {
@@ -216,16 +254,19 @@ export class Studio {
    * thrown as `RpcError`.
    */
   async apply(name: string, body: string): Promise<ApplyResult> {
-    const { json } = await this.#request("POST", `${Studio.draftPath(name)}/rpc`, { bytes: body });
+    const { json, service } = await this.#request("POST", `${Studio.draftPath(name)}/rpc`, {
+      bytes: body,
+    });
     if (json?.error) {
       throw new RpcError(
         Number(json.error.code),
         String(json.error.message ?? ""),
         json.error.data,
+        service,
       );
     }
     if (!json || typeof json.result !== "object" || json.result === null) {
-      throw new CliError("Studio answered blocks.apply with no result", { code: "bad_answer" });
+      throw new CliError(`${service} answered blocks.apply with no result`, { code: "bad_answer" });
     }
     return json.result;
   }

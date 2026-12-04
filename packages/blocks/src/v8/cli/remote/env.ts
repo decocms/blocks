@@ -1,6 +1,9 @@
 /**
  * Where the remote commands go and who they go as (spec: cli › The deco CLI):
- * `DECO_STUDIO_URL` (default `https://studio.decocms.com`), the bearer token
+ * `DECO_STUDIO_URL` (default `https://studio.decocms.com`), for a site whose
+ * Studio project has "Editor v8" on the deco Editor at `DECO_EDITOR_URL`
+ * (default `https://editor.decocms.com`; the org from `DECO_ORG`, else
+ * looked up, see `backend.ts`), the bearer token
  * from `DECO_TOKEN` or else from Studio's CLI (`npx decocms auth token
  * --target=<url>`), and the public CDN. The blocks CLI has no login of its
  * own: the session is Studio CLI's.
@@ -10,6 +13,7 @@ import { CliError, EXIT } from "../root.ts";
 
 export const DEFAULT_STUDIO_URL = "https://studio.decocms.com";
 export const DEFAULT_DELIVERY_URL = "https://delivery.decocms.com";
+export const DEFAULT_EDITOR_URL = "https://editor.decocms.com";
 
 export type Env = Record<string, string | undefined>;
 
@@ -21,6 +25,22 @@ function withoutTrailingSlash(url: string): string {
 export function studioUrl(env: Env): string {
   const value = env.DECO_STUDIO_URL?.trim();
   return withoutTrailingSlash(value ? value : DEFAULT_STUDIO_URL);
+}
+
+/** The deco Editor base, `DECO_EDITOR_URL` with no trailing `/`. */
+export function editorUrl(env: Env): string {
+  const value = env.DECO_EDITOR_URL?.trim();
+  return withoutTrailingSlash(value ? value : DEFAULT_EDITOR_URL);
+}
+
+/** The site's Studio organization (its slug), `DECO_ORG`; `null` when unset. */
+export function orgSlug(env: Env): string | null {
+  return env.DECO_ORG?.trim() || null;
+}
+
+/** Whether the token is `DECO_TOKEN`: a Studio API key (CI), not the Studio CLI's login. */
+export function usesApiKey(env: Env): boolean {
+  return Boolean(env.DECO_TOKEN?.trim());
 }
 
 /**
