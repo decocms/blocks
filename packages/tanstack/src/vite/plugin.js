@@ -44,6 +44,7 @@ import { exec, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { evaluatePageviewSources, pageviewWarningMessage, readBuildEnv } from "./pageviewCheck.js";
 
 /**
  * Resolve a per-build identifier for cache-key versioning.
@@ -321,9 +322,18 @@ function readSectionPackageSrcDirs(cwd) {
  *   Requires an `ASSETS` binding (`"assets": { "binding": "ASSETS", ... }` in
  *   wrangler.jsonc). Without it `/live/_meta` answers 503 — only the admin is
  *   affected, the site keeps serving. Dev (`vite dev`) is unchanged.
+ * @param {boolean} [opts.analyticsCheck=true] On `vite build`, warn loudly
+ *   when the site will send NO pageviews: neither Deco Analytics is configured
+ *   (`DECO_ANALYTICS_SITE_KEY` / `DECO_ANALYTICS_FIRST_PARTY=true` /
+ *   `DECO_ANALYTICS_ORIGIN` in the build env, `.env` files or wrangler vars) nor
+ *   OneDollarStats is rendered (`<DecoRootLayout oneDollarStats />` or a
+ *   hand-mounted `<OneDollarStats />`). Warning only;
+ *   `DECO_ANALYTICS_STRICT=true` makes it a build error;
+ *   `DECO_ANALYTICS_ENABLED=false` (explicit opt-out) or `false` here silences
+ *   it. See `./pageviewCheck.js`.
  * @returns {import("vite").PluginOption}
  */
-export function decoVitePlugin({ fastDeploy = "auto", metaAsset = false } = {}) {
+export function decoVitePlugin({ fastDeploy = "auto", metaAsset = false, analyticsCheck = true } = {}) {
   const sectionPackages = readSectionPackageSrcDirs(process.cwd());
   // Resolved once: the pipeline's answer cannot change mid-build.
   const stubBlocks = fastDeploy === "auto" ? isSeededDeployPipeline() : fastDeploy === true;
@@ -339,6 +349,10 @@ export function decoVitePlugin({ fastDeploy = "auto", metaAsset = false } = {}) 
   let metaAssetFile = null;
   /** @type {string | null} */
   let clientOutDir = null;
+  /** @type {{ root: string, mode: string, envDir: string | undefined } | null} */
+  let analyticsCheckCtx = null;
+  // The check runs once per build, in the first environment whose graph holds DecoRootLayout.
+  let analyticsChecked = false;
 
   /** @type {import("vite").Plugin} */
   const plugin = {
@@ -1111,8 +1125,37 @@ export function decoVitePlugin({ fastDeploy = "auto", metaAsset = false } = {}) 
     },
 
     configResolved(config) {
+      analyticsCheckCtx = {
+        root: config.root,
+        mode: config.mode,
+        envDir: typeof config.envDir === "string" ? config.envDir : undefined,
+      };
       const outDir = config.environments?.client?.build?.outDir;
       clientOutDir = outDir ? path.resolve(config.root, outDir) : null;
+    },
+
+    async buildEnd(error) {
+      if (error || !isBuild || !analyticsCheck || analyticsChecked || !analyticsCheckCtx) return;
+      if (typeof this.getModuleIds !== "function") return;
+      let env;
+      let result;
+      try {
+        env = await readBuildEnv(analyticsCheckCtx);
+        result = evaluatePageviewSources({
+          moduleIds: this.getModuleIds(),
+          root: analyticsCheckCtx.root,
+          env,
+        });
+      } catch {
+        return; // a diagnostic must never break a build
+      }
+      if (!result) return; // no DecoRootLayout in this environment's graph
+      analyticsChecked = true;
+      if (result.ok) return;
+      const msg = pageviewWarningMessage(result);
+      if (env.DECO_ANALYTICS_STRICT === "true") this.error(msg);
+      // Plain console too: `this.warn` output is easy to lose among Rollup's own warnings.
+      console.warn(`\n\x1b[33m${msg}\x1b[0m\n`);
     },
 
     writeBundle() {

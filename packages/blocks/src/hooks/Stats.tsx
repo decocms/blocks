@@ -11,7 +11,9 @@
  * it wraps `history`, decodes a cookie and feeds a third party\'s SDK. This is framework
  * infrastructure, and putting it here is also what lets `@decocms/tanstack` mount it without
  * importing from an apps package, which would be a new edge in a dependency graph the repo
- * keeps one-way on purpose.
+ * keeps one-way on purpose. (`OneDollarStats` has since moved here too, for that last reason
+ * alone: `DecoRootLayout` can mount it with `oneDollarStats`, since it carries the pageviews deco
+ * bills by. `@decocms/apps-website/components/OneDollarStats` re-exports it.)
  *
  * `@decocms/apps-website/components/Stats` re-exports it, so anything importing the old path
  * keeps working.
@@ -58,6 +60,8 @@
  * the other off.
  */
 
+import { resolveStatsTarget, STATS_DEFAULT_ORIGIN } from "../sdk/pageviewGuard";
+
 export interface Props {
 	/**
 	 * Where the collector is published. Empty means same-origin: the script and the
@@ -86,22 +90,18 @@ export interface Props {
 }
 
 /** The collector's own origin. See {@link Props.origin}. */
-export const DEFAULT_ORIGIN = "https://analytics.decocdn.com";
+export const DEFAULT_ORIGIN = STATS_DEFAULT_ORIGIN;
 
 /**
  * On unless "false", and independent of `ONEDOLLAR_ENABLED` so both can run at once.
  */
 function Stats({ origin, siteKey, defer, dev, debug }: Props) {
 	// Read at render, not at import: the `@decocms/blocks/hooks` barrel reaches client bundles, and
-	// `process` does not exist in a browser unless the bundler provides it.
-	if (process.env.DECO_ANALYTICS_ENABLED === "false") return null;
-
-	const base =
-		origin ??
-		process.env.DECO_ANALYTICS_ORIGIN ??
-		(process.env.DECO_ANALYTICS_FIRST_PARTY === "true" ? "" : DEFAULT_ORIGIN);
-	const key = siteKey ?? process.env.DECO_ANALYTICS_SITE_KEY;
-	if (base === DEFAULT_ORIGIN && !key) return null;
+	// `process` does not exist in a browser unless the bundler provides it. The gate lives in
+	// `sdk/pageviewGuard` so the "no pageviews" check reads the very same one.
+	const target = resolveStatsTarget({ origin, siteKey });
+	if (!target) return null;
+	const { base, key } = target;
 
 	return (
 		<>
