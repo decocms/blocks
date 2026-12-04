@@ -42,9 +42,9 @@ window.__dqRegister?.((enqueue, api: Record<string, unknown>) => {
    *  that lands straight in reported revenue.
    *
    *  URGENT, the last argument. Core flushes the first event of a page load and then
-   *  batches until 50 events, `flushMs` (10s), or the page ending — the right trade for a
-   *  scroll depth and the wrong one for money. Most visits are shorter than ten seconds,
-   *  so a purchase in a short session rides entirely on a beacon fired while the page is
+   *  batches until 50 events, `flushMs` (60s), or the page ending — the right trade for a
+   *  scroll depth and the wrong one for money. A purchase on a page left before the
+   *  timer fires rides entirely on a beacon fired while the page is
    *  being torn down, and that beacon is what a slow device is worst at. Measured on the CI
    *  runner, which is slower than a laptop and therefore closer to a real phone: a purchase
    *  fired and the tab closed stored nothing, intermittently, while passing every time on a
