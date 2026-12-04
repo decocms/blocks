@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCMS, resetForTests } from "./cms";
+import { applySiteToken } from "./errorReporting";
 import { createInstrumentedFetch } from "./fetch";
 import { currentTelemetry, resolveDestination, TelemetryPipeline } from "./telemetry";
 import { docsBlocks, docsSnapshot } from "./testFixtures";
@@ -206,6 +207,35 @@ describe("metrics", () => {
       "service.name": "acme",
       "deco.site": "acme",
     });
+  });
+
+  it("applySiteToken: the platform's token, only when code set no destination and the CMS has a site", async () => {
+    const { sent } = collector();
+    const cms = createCMS({ blocks: docsBlocks(), site: "acme" });
+    applySiteToken(cms, undefined);
+    expect(currentTelemetry()).toBeUndefined();
+    applySiteToken(cms, "tok");
+    const pipeline = currentTelemetry();
+    expect(pipeline).toBeDefined();
+    applySiteToken(cms, "other");
+    expect(currentTelemetry()).toBe(pipeline);
+    await upstream("https://search.example/q");
+    await runBackground();
+    expect(sent[0]?.url).toBe(`${HOSTED_TELEMETRY_ENDPOINT}/v1/metrics`);
+    expect(sent[0]?.headers.authorization).toBe("Bearer tok");
+
+    for (const config of [
+      { site: "acme", telemetry: false as const },
+      { site: "acme", telemetry: { endpoint: ENDPOINT } },
+      { site: "acme", token: "code" },
+      { content: docsSnapshot() },
+    ]) {
+      resetForTests();
+      const own = createCMS({ blocks: docsBlocks(), ...config });
+      const before = currentTelemetry();
+      applySiteToken(own, "tok");
+      expect(currentTelemetry(), JSON.stringify(config)).toBe(before);
+    }
   });
 
   it("a Telemetry block with metrics: false sends no metrics; enabled: false sends nothing", async () => {

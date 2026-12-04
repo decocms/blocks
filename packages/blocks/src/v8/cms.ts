@@ -32,6 +32,7 @@ import {
 } from "./settings.ts";
 import {
   resolveDestination,
+  SITE_TOKEN,
   setCurrentTelemetry,
   TelemetryPipeline,
   telemetryDefaults,
@@ -83,7 +84,7 @@ class CMSInstance {
   readonly #store: ContentStore;
   readonly #interval: number;
   readonly #warned = new Set<string>();
-  readonly #telemetry: TelemetryPipeline | undefined;
+  #telemetry: TelemetryPipeline | undefined;
   readonly #caps: SettingsDefaults;
   /** Settings of a `CMS` block with nothing to run, per release index. */
   #staticSettings = new WeakMap<IndexedContent, SavedSettings>();
@@ -111,6 +112,19 @@ class CMSInstance {
       this.#telemetry = new TelemetryPipeline(destination);
       setCurrentTelemetry(this.#telemetry);
     }
+  }
+
+  /**
+   * The platform's site token, for when the site's code set no destination:
+   * hosted telemetry, as `createCMS({ site, token })` would have. Nothing when
+   * telemetry already has a destination, is `false`, or the CMS has no `site`.
+   */
+  applySiteToken(token: string | undefined): void {
+    if (this.#telemetry !== undefined || !token || !this.config.site) return;
+    const destination = resolveDestination(this.config.telemetry, this.config.site, token);
+    if (destination === null) return;
+    this.#telemetry = new TelemetryPipeline(destination);
+    setCurrentTelemetry(this.#telemetry);
   }
 
   /**
@@ -400,6 +414,11 @@ class CMSHandle implements CMS {
 
   draftCookie(request: RequestLike): Promise<string | null> {
     return this.#instance.draftCookie(request);
+  }
+
+  /** `applySiteToken` (telemetry.ts) calls this: the bindings never import the CMS. */
+  [SITE_TOKEN](token: string | undefined): void {
+    this.#instance.applySiteToken(token);
   }
 }
 
