@@ -80,6 +80,11 @@ export function parseDraftPointer(
   // the authoritative guard. (A `\` second char can't reach this: it is outside
   // PATH_RE's charset and already failed above.)
   if (path.startsWith("//")) return null;
+  // The fetch goes to `new URL(path, origin)`, which collapses dot segments
+  // (`..`, `%2e%2e`). Refuse any path the URL parser would rewrite, so every
+  // check on `path` sees exactly what gets fetched.
+  const normalized = new URL(path, "http://h");
+  if (normalized.pathname + normalized.search !== path) return null;
 
   const [host, port, extra] = authority.split(":");
   if (extra !== undefined) return null;
@@ -315,12 +320,45 @@ export interface ResolveDraftOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** Studio's hosted decofile API. Its 2xx proves a Studio-signed draft token. */
+const STUDIO_API_HOSTS = ["studio.decocms.com", "studio-stg.decocms.com"];
+/** `/api/<org>/decofile/<virtualMcpId>/<branch>?…token=…` */
+const STUDIO_DECOFILE_PATH_RE =
+  /^\/api\/[^/?]+\/decofile\/[^/?]+\/[^/?]+\?(?:[^#]*&)?token=[^&]+/;
+/** Studio sets it to the `site` the fetch names, once the token's org owns it. */
+const DRAFT_SITE_HEADER = "x-deco-draft-site";
+
+const isLocalApiHost = (host: string): boolean =>
+  host === "localhost" ||
+  host === "127.0.0.1" ||
+  host.endsWith(".localhost") ||
+  host === "local.studio.decocms.com";
+
+/**
+ * Whether a draft pointer can only resolve with a Studio-signed token: it must
+ * address Studio's decofile API with a token, on Studio's own host or a local
+ * one (a dev Studio).
+ */
+function isStudioDraftGrant(pointer: DraftPointer): boolean {
+  if (!STUDIO_DECOFILE_PATH_RE.test(pointer.path)) return false;
+  return (
+    STUDIO_API_HOSTS.includes(pointer.host) ||
+    isLocalApiHost(pointer.host.split(":")[0])
+  );
+}
+
 /**
  * Resolve a draft token to a decofile, or null to render published content.
  *
+ * Only a Studio draft grant resolves (`isStudioDraftGrant`): a draft replaces
+ * every block, app configs included, and renders with this site's secrets. A
+ * named site (`setDecoSiteHost`, else `DECO_SITE_NAME`) also sends its name and
+ * needs Studio to confirm it (`DRAFT_SITE_HEADER`), so one org's grant cannot
+ * render on another org's site. ponytail: an unnamed site skips that binding.
+ *
  * Null on every failure path — disabled, malformed token, disallowed origin,
- * unreachable, non-2xx — because a draft that cannot be resolved must degrade
- * to published rather than break the page.
+ * unreachable, non-2xx, unconfirmed site — because a draft that cannot be
+ * resolved must degrade to published rather than break the page.
  */
 export async function resolveDraftDecofile(
   options: ResolveDraftOptions,
@@ -329,14 +367,16 @@ export async function resolveDraftDecofile(
   if (!isDraftPreviewEnabled(env)) return null;
 
   const parsed = parseDraftPointer(options.pointer);
-  if (!parsed) return null;
+  if (!parsed || !isStudioDraftGrant(parsed)) return null;
 
   // Origin validation BEFORE the cache: a cached version must never be served
   // for a pointer whose authority the configuration would reject.
   const origin = previewApiOriginForHost(parsed.host, env);
   if (!origin) return null;
 
-  const cached = byVersion.get(parsed.version);
+  // Keyed by the whole source, not the caller-chosen version alone.
+  const key = `${parsed.host}${parsed.path}@${parsed.version}`;
+  const cached = byVersion.get(key);
   if (cached) return cached;
 
   const doFetch = options.fetchImpl ?? fetch;
@@ -357,6 +397,9 @@ export async function resolveDraftDecofile(
   // disposes the origin, and it must not move.
   if (url.origin !== origin) return null;
   url.searchParams.append("v", parsed.version);
+  const site =
+    G.__decoSite || env.DECO_SITE_NAME?.trim().toLowerCase() || undefined;
+  if (site) url.searchParams.append("site", site);
   let res: Response;
   try {
     res = await doFetch(url.toString(), { cache: "no-store" });
@@ -364,6 +407,7 @@ export async function resolveDraftDecofile(
     return null;
   }
   if (!res.ok) return null;
+  if (site && res.headers.get(DRAFT_SITE_HEADER) !== site) return null;
 
   let blocks: Record<string, unknown>;
   try {
@@ -372,7 +416,7 @@ export async function resolveDraftDecofile(
     return null;
   }
 
-  cacheDraft(parsed.version, blocks);
+  cacheDraft(key, blocks);
   return blocks;
 }
 
