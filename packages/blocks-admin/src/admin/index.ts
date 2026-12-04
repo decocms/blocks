@@ -13,7 +13,13 @@ export {
   registerMatcherSchema,
   registerMatcherSchemas,
 } from "@decocms/blocks/cms";
-export { corsHeaders, isAdminOrLocalhost, registerAdminOrigin, registerAdminOrigins } from "./cors";
+export {
+  corsHeaders,
+  isAdminOrLocalhost,
+  isAllowedAdminOrigin,
+  registerAdminOrigin,
+  registerAdminOrigins,
+} from "./cors";
 export { handleDecofileRead, handleDecofileReload, setFastDeployKVGetter } from "./decofile";
 export {
   buildInvokeContext,
