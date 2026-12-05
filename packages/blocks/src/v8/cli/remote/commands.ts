@@ -1,8 +1,9 @@
 /**
  * The remote content commands (spec: cli › The deco CLI): `login`, `pull`,
  * `diff`, `push`, `publish`, `drafts`, `releases`, the remote sources of
- * `check`, and `schema push`. The site is `DECO_SITE` (`resolveSite`). Writes go through the Studio API;
- * only public reads go straight to the CDN. Nothing here retries and nothing
+ * `check`, and `schema push`. The site is `DECO_SITE` (`resolveSite`). Writes go through the content
+ * API, Studio's or, for a site with "Editor v8" on, the deco Editor's (`backend.ts`; `schema push`
+ * always goes to Studio); only public reads go straight to the CDN. Nothing here retries and nothing
  * publishes as a side effect: only `deco publish` goes live.
  */
 import fs from "node:fs";
@@ -20,6 +21,7 @@ import { paint } from "../color.ts";
 import type { SavedBlocks } from "../content.ts";
 import type { Reporter } from "../log.ts";
 import { CliError, type DecoPaths, EXIT, usageError } from "../root.ts";
+import { resolveBackend } from "./backend.ts";
 import { formatBlockDiff } from "./diff.ts";
 import {
   type CommandRunner,
@@ -37,6 +39,7 @@ import {
   exitCodeForRpc,
   type Fetch,
   layer,
+  purgeWarning,
   RpcError,
   Studio,
   toMap,
@@ -71,17 +74,30 @@ export interface RemoteContext {
   runCommand?: CommandRunner;
 }
 
-function services(ctx: RemoteContext): { site: string; studio: Studio; delivery: Delivery } {
+/**
+ * The command's clients. The content API is the site's backend (Studio, or
+ * the deco Editor), resolved once, at the command's first call to it, so a
+ * command that only reads the CDN needs no login; `studioOnly` (schema push)
+ * always talks to Studio.
+ */
+function services(
+  ctx: RemoteContext,
+  options: { studioOnly?: boolean } = {},
+): { site: string; studio: Studio; delivery: Delivery } {
   const { site } = resolveSite(ctx.paths, ctx.env);
   let token: Promise<string> | undefined;
+  const getToken = () => {
+    token ??= resolveToken(ctx.env, ctx.runCommand);
+    return token;
+  };
   const studio = new Studio({
     base: studioUrl(ctx.env),
     site,
     fetch: ctx.fetch,
-    token: () => {
-      token ??= resolveToken(ctx.env, ctx.runCommand);
-      return token;
-    },
+    token: getToken,
+    root: options.studioOnly
+      ? undefined
+      : () => resolveBackend({ env: ctx.env, site, token: getToken, fetch: ctx.fetch }),
   });
   return { site, studio, delivery: new Delivery(deliveryUrl(ctx.env), site, ctx.fetch) };
 }
@@ -564,8 +580,8 @@ export async function push(
           const busy = error.code === ErrorCode.Unavailable;
           throw new CliError(
             busy
-              ? `Studio is busy (${error.message}); ${pushed > 0 ? `${plural(pushed, "block")} saved, the rest not` : "nothing was saved"}, run deco push again`
-              : `Studio refused the save: ${error.message}`,
+              ? `${error.service} is busy (${error.message}); ${pushed > 0 ? `${plural(pushed, "block")} saved, the rest not` : "nothing was saved"}, run deco push again`
+              : `${error.service} refused the save: ${error.message}`,
             {
               exitCode: exitCodeForRpc(error.code),
               code: busy ? "unavailable" : `rpc_${-error.code}`,
@@ -693,6 +709,8 @@ export async function publish(
       `nothing to publish: production already has every block of draft ${options.draft}`,
     );
   }
+  const purge = purgeWarning(result);
+  if (purge) ctx.reporter.warn(purge);
   if (!result.draftEmptied && result.result === "published") {
     ctx.reporter.warn(
       `draft ${options.draft} was saved during the publish, so it wasn't emptied: it still holds its blocks`,
@@ -812,7 +830,7 @@ export async function remoteBlocks(
 }
 
 export async function schemaPush(ctx: RemoteContext): Promise<Outcome> {
-  const { studio } = services(ctx);
+  const { studio } = services(ctx, { studioOnly: true });
   let text: string;
   try {
     text = fs.readFileSync(ctx.paths.schema, "utf8");

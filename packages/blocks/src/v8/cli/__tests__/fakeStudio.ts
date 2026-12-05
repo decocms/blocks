@@ -8,7 +8,10 @@
  * conflict payload from the save's own read, all-or-nothing saves, and
  * publish as latest ⊕ draft, and the content handler's caps on one
  * `blocks.apply` (names per call, bytes per block). Failures are injected
- * per route.
+ * per route. It also answers what the CLI asks Studio to place a site (the
+ * person's orgs, `/api/_me/organizations`, and each org's projects through
+ * the management MCP, `/api/<org>/mcp/self`) and serves the deco Editor's CMS
+ * tools over the same state, at `POST /editor/api/<org>/<site>/tools/<name>`.
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
@@ -22,6 +25,13 @@ import { indexEntry } from "../../blockMeta";
 export const SITE = "store";
 export const TOKEN = "tok_test";
 export const USER = "usr_me";
+export const ORG = "acme";
+
+/** A Studio project as `COLLECTION_VIRTUAL_MCP_LIST` lists it. */
+export interface FakeProject {
+  id: string;
+  metadata: Record<string, unknown> | null;
+}
 
 type Blocks = Record<string, unknown>;
 
@@ -93,8 +103,14 @@ export interface FakeStudio {
   studioUrl: string;
   /** `DECO_DELIVERY_URL`. */
   deliveryUrl: string;
+  /** `DECO_EDITOR_URL`: the deco Editor's API, on the same server. */
+  editorUrl: string;
   /** The env a CLI run needs: both URLs and the token. */
   env: Record<string, string>;
+  /** The person's orgs (slug → projects). Default: `acme` with one project of `SITE`, Editor v8 off. */
+  orgs: Map<string, FakeProject[]>;
+  /** Answer `mcp/self` as one SSE event instead of JSON. */
+  sse: boolean;
   requests: Recorded[];
   revisions: Map<string, { blocks: Blocks; meta: Record<string, unknown>; sequence: number }>;
   latest: string | null;
@@ -239,6 +255,9 @@ export async function startFakeStudio(): Promise<FakeStudio> {
     beforeApply: null,
     studioUrl: "",
     deliveryUrl: "",
+    editorUrl: "",
+    orgs: new Map([[ORG, [{ id: "prj_store", metadata: { siteSlug: SITE } }]]]),
+    sse: false,
     env: {},
     get requests() {
       return state.requests;
@@ -313,7 +332,7 @@ export async function startFakeStudio(): Promise<FakeStudio> {
         headers: req.headers,
         body,
       });
-      const send = (status: number, json: unknown) => {
+      let send = (status: number, json: unknown) => {
         res.statusCode = status;
         res.setHeader("content-type", "application/json");
         res.end(json === undefined ? "" : JSON.stringify(json));
@@ -373,21 +392,125 @@ export async function startFakeStudio(): Promise<FakeStudio> {
         return send(404, { error: "not found" });
       }
 
-      // The Studio API.
+      // Studio's org and project lists (the management MCP).
+      if (url.pathname === "/api/_me/organizations") {
+        if (answerInjected("ORGS")) return;
+        if (req.headers.authorization !== `Bearer ${TOKEN}`)
+          return send(401, { error: "Unauthorized" });
+        const organizations = [...fake.orgs.keys()].map((slug) => ({
+          id: `org_${slug}`,
+          slug,
+          name: slug,
+        }));
+        return send(200, { organizations });
+      }
+      const self = /^\/api\/([^/]+)\/mcp\/self$/.exec(url.pathname);
+      if (self && req.method === "POST") {
+        if (answerInjected("PROJECTS")) return;
+        if (req.headers.authorization !== `Bearer ${TOKEN}`)
+          return send(401, { error: "Unauthorized" });
+        const org = decodeURIComponent(self[1]!);
+        const rpc = JSON.parse(body);
+        const projects = fake.orgs.get(org);
+        const answer = {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result:
+            projects && rpc.params?.name === "COLLECTION_VIRTUAL_MCP_LIST"
+              ? { structuredContent: { items: projects } }
+              : { isError: true, content: [{ type: "text", text: "forbidden" }] },
+        };
+        if (!fake.sse) return send(200, answer);
+        res.setHeader("content-type", "text/event-stream");
+        return res.end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
+      }
+
+      // The content API: Studio's (`/api/cms/<site>`), or the deco Editor's CMS
+      // tools (`/editor/api/<org>/<site>/tools/<name>`, typed arguments, MCP's
+      // `CallToolResult`), served here by the same routes.
       // Studio's gate order (contract §4.1): 401, then the site (its org is Studio's).
-      const route = /^\/api\/cms\/([^/]+)(\/.*)?$/.exec(url.pathname);
+      const studioRoute = /^\/api\/cms\/([^/]+)(\/.*)?$/.exec(url.pathname);
+      const editorRoute =
+        req.method === "POST"
+          ? /^\/editor\/api\/([^/]+)\/([^/]+)\/tools\/([a-z_]+)$/.exec(url.pathname)
+          : null;
+      let method = req.method ?? "GET";
+      let reqBody = body;
+      let query = url.searchParams;
+      let tool: { name: string; args: any } | null = null;
+      let route: (string | undefined)[] | null = studioRoute;
+      if (editorRoute) {
+        let args: any;
+        try {
+          args = JSON.parse(body || "{}");
+        } catch {
+          return send(400, { error: "bad json" });
+        }
+        tool = { name: editorRoute[3]!, args };
+        const d = typeof args.draft === "string" ? `/drafts/${encodeURIComponent(args.draft)}` : "";
+        const call = args.calls?.[0];
+        const mapped: Record<string, [string, string, unknown]> = {
+          list_drafts: ["GET", "/drafts", undefined],
+          create_draft: ["POST", "/drafts", { name: args.draft }],
+          get_draft: ["GET", d, undefined],
+          delete_draft: ["DELETE", d, undefined],
+          content_rpc: ["POST", `${d}/rpc`, call && { jsonrpc: "2.0", id: 1, ...call }],
+          publish: [
+            "POST",
+            `${d}/publish`,
+            args.message === undefined ? {} : { message: args.message },
+          ],
+          list_releases: ["GET", "/releases", undefined],
+        };
+        const m = mapped[tool.name];
+        if (!m) return send(404, { error: `Unknown tool: ${tool.name}` });
+        [method, , reqBody] = [m[0], m[1], m[2] === undefined ? "" : JSON.stringify(m[2])];
+        query = new URLSearchParams(args.cursor ? { cursor: args.cursor } : {});
+        route = [url.pathname, editorRoute[2], m[1]];
+        // The editor answers MCP's `CallToolResult`: the CMS answer in
+        // `structuredContent` (`{ results }` for content_rpc), an error with its status.
+        const plain = send;
+        send = (status, json) => {
+          if (status >= 400) {
+            const sc = { ...(json as object), status };
+            return plain(status, {
+              isError: true,
+              content: [{ type: "text", text: "error" }],
+              structuredContent: sc,
+            });
+          }
+          const sc =
+            tool!.name === "content_rpc"
+              ? {
+                  results: [
+                    (json as any).error
+                      ? { error: (json as any).error }
+                      : { result: (json as any).result },
+                  ],
+                }
+              : json;
+          return plain(200, {
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(sc) }],
+            structuredContent: sc,
+          });
+        };
+      }
       if (!route) return send(404, { error: "no route", code: "not_found" });
       if (req.headers.authorization !== `Bearer ${TOKEN}`)
         return send(401, { error: "Unauthorized" });
-      if (decodeURIComponent(route[1]!) !== SITE)
+      if (
+        decodeURIComponent(route[1]!) !== SITE ||
+        (editorRoute && !fake.orgs.has(decodeURIComponent(editorRoute[1]!)))
+      )
         return send(404, { error: "Site not found", code: "site_not_found" });
       const rest = route[2] ?? "";
-      const key = `${req.method} ${rest}`;
+      const key = `${method} ${rest}`;
       if (answerInjected(key)) return;
       const segments = rest.split("/").filter(Boolean).map(decodeURIComponent);
 
       if (segments[0] === "drafts" && segments.length === 1) {
-        if (req.method === "GET") {
+        if (method === "GET") {
           const drafts = [...state.drafts.values()]
             .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
             .map(({ name, slug, createdBy, via, createdAt }) => ({
@@ -396,11 +519,13 @@ export async function startFakeStudio(): Promise<FakeStudio> {
               createdBy,
               via,
               createdAt,
+              // The deco Editor's rows carry its own fields too.
+              ...(editorRoute ? { label: null, color: "#00ff00" } : {}),
             }));
           return send(200, { drafts });
         }
-        if (req.method === "POST") {
-          const { name } = JSON.parse(body);
+        if (method === "POST") {
+          const { name } = JSON.parse(reqBody);
           const { draft, created } = ensure(name);
           return send(200, { ...draftAnswer(draft), created });
         }
@@ -408,13 +533,13 @@ export async function startFakeStudio(): Promise<FakeStudio> {
       if (segments[0] === "drafts" && segments.length >= 2) {
         const draft = state.drafts.get(segments[1]!);
         if (!draft) return send(404, { error: "no such draft", code: "draft_not_found" });
-        if (segments.length === 2 && req.method === "GET") return send(200, draftAnswer(draft));
-        if (segments.length === 2 && req.method === "DELETE") {
+        if (segments.length === 2 && method === "GET") return send(200, draftAnswer(draft));
+        if (segments.length === 2 && method === "DELETE") {
           state.drafts.delete(draft.name);
           return send(200, { discarded: true });
         }
-        if (segments[2] === "rpc" && req.method === "POST") {
-          const rpc = JSON.parse(body);
+        if (segments[2] === "rpc" && method === "POST") {
+          const rpc = JSON.parse(reqBody);
           if (rpc.method !== "blocks.apply") {
             return send(200, {
               jsonrpc: "2.0",
@@ -428,8 +553,8 @@ export async function startFakeStudio(): Promise<FakeStudio> {
           const answer = await applyTo(draft, rpc.params, USER);
           return send(200, { jsonrpc: "2.0", id: rpc.id, ...answer });
         }
-        if (segments[2] === "publish" && req.method === "POST") {
-          const { message } = body ? JSON.parse(body) : {};
+        if (segments[2] === "publish" && method === "POST") {
+          const { message } = reqBody ? JSON.parse(reqBody) : {};
           const base = state.latest ? state.revisions.get(state.latest)!.blocks : map();
           let same = true;
           for (const [name, block] of Object.entries(draft.body.set)) {
@@ -465,9 +590,9 @@ export async function startFakeStudio(): Promise<FakeStudio> {
           return send(200, { result: "published", revision, previous, draftEmptied: empty() });
         }
       }
-      if (segments[0] === "releases" && req.method === "GET") {
+      if (segments[0] === "releases" && method === "GET") {
         const ids = [...state.revisions.keys()].sort();
-        const start = Number(url.searchParams.get("cursor") ?? "0");
+        const start = Number(query.get("cursor") ?? "0");
         const page = ids.slice(start, start + 2);
         return send(200, {
           live: state.latest,
@@ -479,11 +604,11 @@ export async function startFakeStudio(): Promise<FakeStudio> {
           nextCursor: start + 2 < ids.length ? String(start + 2) : null,
         });
       }
-      if (segments[0] === "schema" && req.method === "PUT") {
-        state.schema = body;
+      if (segments[0] === "schema" && method === "PUT") {
+        state.schema = reqBody;
         return send(200, {
           etag: "schemaetag",
-          blocksMajor: JSON.parse(body).blocksMajor === 8 ? 8 : null,
+          blocksMajor: JSON.parse(reqBody).blocksMajor === 8 ? 8 : null,
         });
       }
       return send(404, { error: "no route", code: "not_found" });
@@ -496,6 +621,7 @@ export async function startFakeStudio(): Promise<FakeStudio> {
   const { port } = server.address() as AddressInfo;
   fake.studioUrl = `http://127.0.0.1:${port}`;
   fake.deliveryUrl = `http://127.0.0.1:${port}/cdn`;
+  fake.editorUrl = `http://127.0.0.1:${port}/editor`;
   fake.env = {
     DECO_STUDIO_URL: fake.studioUrl,
     DECO_DELIVERY_URL: fake.deliveryUrl,

@@ -1,6 +1,8 @@
 /**
- * The two services the remote commands talk to: the Studio content API (the
- * only writer, site-keyed at `/api/cms/<site>`) and the public CDN
+ * The two services the remote commands talk to: the content API (the only
+ * writer: Studio's, site-keyed at `/api/cms/<site>`, or, for a site with
+ * "Editor v8" on, the deco Editor's typed CMS tools at
+ * `POST /api/<org>/<site>/tools/<name>`, see `backend.ts`) and the public CDN
  * (`latest.json`, the revision index; `blocks/<hash>.json`; `revisions/<id>/index.json`;
  * draft folders; read with no credential). Every
  * answer is mapped to an exit code here (spec: cli › Exit codes); the CLI
@@ -23,7 +25,7 @@ function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
-function networkError(what: string, error: unknown): CliError {
+export function networkError(what: string, error: unknown): CliError {
   const why = isTimeout(error)
     ? "timed out"
     : `unreachable (${(error as Error)?.message ?? error})`;
@@ -67,9 +69,26 @@ export interface ReleasesPage {
   nextCursor: string | null;
 }
 
-export type PublishResult =
+/** The deco Editor's answer when the CDN purge of latest.json failed after a publish. */
+export interface PurgeOutcome {
+  ok: boolean;
+  error?: string;
+}
+
+export type PublishResult = (
   | { result: "published"; revision: string; previous: string | null; draftEmptied: boolean }
-  | { result: "up-to-date"; revision: string | null; draftEmptied: boolean };
+  | { result: "up-to-date"; revision: string | null; draftEmptied: boolean }
+) & { purge?: PurgeOutcome };
+
+/** The warning for a publish or rollback whose CDN purge failed, or `null`. */
+export function purgeWarning(answer: { purge?: PurgeOutcome } | null | undefined): string | null {
+  const purge = answer?.purge;
+  if (purge?.ok !== false) return null;
+  return (
+    `the CDN purge of latest.json failed${purge.error ? ` (${purge.error})` : ""}: ` +
+    "the site may serve the previous version for up to 1 h; publishing again retries the purge"
+  );
+}
 
 /** A JSON-RPC error answer of `blocks.apply`. */
 export class RpcError extends Error {
@@ -77,6 +96,8 @@ export class RpcError extends Error {
     readonly code: number,
     message: string,
     readonly data: unknown,
+    /** Who answered: "Studio" or "deco Editor". */
+    readonly service = "Studio",
   ) {
     super(message);
   }
@@ -87,6 +108,24 @@ export interface StudioOptions {
   site: string;
   token: () => Promise<string>;
   fetch?: Fetch;
+  /**
+   * The content API root and the service that answers there, asked for once,
+   * at the first request (`resolveBackend`). Default: Studio's, `root`.
+   */
+  root?: () => Promise<Target>;
+}
+
+/** Where content requests go: a Studio-shaped root, or the deco Editor's tools (`tools`). */
+interface Target {
+  root: string;
+  service: string;
+  tools?: boolean;
+}
+
+/** A deco Editor tool and its arguments, for the same request to Studio's paths. */
+interface ToolCall {
+  name: string;
+  args: Record<string, unknown>;
 }
 
 export interface ApplyParams {
@@ -121,23 +160,47 @@ export function exitCodeForRpc(code: number): number {
 export class Studio {
   readonly #options: StudioOptions;
   readonly #fetch: Fetch;
+  #target: Promise<Target> | undefined;
 
   constructor(options: StudioOptions) {
     this.#options = options;
     this.#fetch = options.fetch ?? fetch;
   }
 
-  /** The site's API root, `<studio>/api/cms/<site>` (Studio finds the site's org). */
+  /** Studio's API root for the site, `<studio>/api/cms/<site>` (Studio finds the site's org). */
   get root(): string {
     const { base, site } = this.#options;
     return `${base}/api/cms/${encodeURIComponent(site)}`;
   }
 
+  /** Where requests go and who answers there: the `root` option's, else Studio's. */
+  #resolveTarget(): Promise<Target> {
+    this.#target ??= this.#options.root
+      ? this.#options.root()
+      : Promise.resolve({ root: this.root, service: "Studio" });
+    return this.#target;
+  }
+
+  /**
+   * One content request: Studio's `method path body`, or, when the target is
+   * the deco Editor, the same request as its typed tool (`tool`): `POST
+   * <root>/<name>` with the arguments, whose `structuredContent` is the answer
+   * (an error keeps its status, `code` and `error`).
+   */
   async #request(
     method: string,
     path: string,
-    body?: { json: unknown } | { bytes: Uint8Array | string },
-  ): Promise<{ status: number; json: any }> {
+    body: { json: unknown } | { bytes: Uint8Array | string } | undefined,
+    tool: ToolCall,
+  ): Promise<{ status: number; json: any; service: string }> {
+    // The root first: an API key is refused before it is sent anywhere it isn't taken.
+    const target = await this.#resolveTarget();
+    const { service } = target;
+    if (target.tools) {
+      method = "POST";
+      path = `/${tool.name}`;
+      body = { json: tool.args };
+    }
     const token = await this.#options.token();
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`,
@@ -152,7 +215,7 @@ export class Studio {
     let response: Response;
     let text: string;
     try {
-      response = await this.#fetch(`${this.root}${path}`, {
+      response = await this.#fetch(`${target.root}${path}`, {
         method,
         headers,
         body: payload,
@@ -160,7 +223,7 @@ export class Studio {
       });
       text = await response.text();
     } catch (error) {
-      throw networkError(`Studio (${this.#options.base})`, error);
+      throw networkError(`${service} (${new URL(target.root).origin})`, error);
     }
     let json: any;
     try {
@@ -168,6 +231,9 @@ export class Studio {
     } catch {
       json = null;
     }
+    if (target.tools)
+      json =
+        json?.structuredContent ?? (json?.isError ? { error: json?.content?.[0]?.text } : null);
     if (response.status < 200 || response.status > 299) {
       const code = typeof json?.code === "string" ? json.code : undefined;
       const exitCode = exitCodeForStatus(response.status, code);
@@ -181,13 +247,13 @@ export class Studio {
         exitCode === EXIT.auth && response.status === 401
           ? " (check DECO_TOKEN, or log in again with npx decocms auth login)"
           : "";
-      throw new CliError(`Studio answered ${response.status}: ${message}${hint}`, {
+      throw new CliError(`${service} answered ${response.status}: ${message}${hint}`, {
         exitCode,
         code: code ?? (exitCode === EXIT.auth ? "unauthorized" : `http_${response.status}`),
         details: { status: response.status },
       });
     }
-    return { status: response.status, json };
+    return { status: response.status, json, service };
   }
 
   static draftPath(name: string): string {
@@ -195,19 +261,37 @@ export class Studio {
   }
 
   async listDrafts(): Promise<DraftRow[]> {
-    return (await this.#request("GET", "/drafts")).json.drafts ?? [];
+    return (
+      (await this.#request("GET", "/drafts", undefined, { name: "list_drafts", args: {} })).json
+        .drafts ?? []
+    );
   }
 
   async ensureDraft(name: string): Promise<Draft & { created: boolean }> {
-    return (await this.#request("POST", "/drafts", { json: { name } })).json;
+    return (
+      await this.#request(
+        "POST",
+        "/drafts",
+        { json: { name } },
+        { name: "create_draft", args: { draft: name } },
+      )
+    ).json;
   }
 
   async resolveDraft(name: string): Promise<Draft> {
-    return (await this.#request("GET", Studio.draftPath(name))).json;
+    return (
+      await this.#request("GET", Studio.draftPath(name), undefined, {
+        name: "get_draft",
+        args: { draft: name },
+      })
+    ).json;
   }
 
   async discardDraft(name: string): Promise<void> {
-    await this.#request("DELETE", Studio.draftPath(name));
+    await this.#request("DELETE", Studio.draftPath(name), undefined, {
+      name: "delete_draft",
+      args: { draft: name },
+    });
   }
 
   /**
@@ -216,32 +300,64 @@ export class Studio {
    * thrown as `RpcError`.
    */
   async apply(name: string, body: string): Promise<ApplyResult> {
-    const { json } = await this.#request("POST", `${Studio.draftPath(name)}/rpc`, { bytes: body });
+    const { method, params } = JSON.parse(body) as { method: string; params: unknown };
+    const answer = await this.#request(
+      "POST",
+      `${Studio.draftPath(name)}/rpc`,
+      { bytes: body },
+      { name: "content_rpc", args: { draft: name, calls: [{ method, params }] } },
+    );
+    const { service } = answer;
+    // The deco Editor answers `{ results: [{ result } | { error }] }`, one per call.
+    const json = Array.isArray(answer.json?.results) ? answer.json.results[0] : answer.json;
     if (json?.error) {
       throw new RpcError(
         Number(json.error.code),
         String(json.error.message ?? ""),
         json.error.data,
+        service,
       );
     }
     if (!json || typeof json.result !== "object" || json.result === null) {
-      throw new CliError("Studio answered blocks.apply with no result", { code: "bad_answer" });
+      throw new CliError(`${service} answered blocks.apply with no result`, { code: "bad_answer" });
     }
     return json.result;
   }
 
   async publish(name: string, message: string | undefined): Promise<PublishResult> {
     const body = message === undefined ? {} : { message };
-    return (await this.#request("POST", `${Studio.draftPath(name)}/publish`, { json: body })).json;
+    return (
+      await this.#request(
+        "POST",
+        `${Studio.draftPath(name)}/publish`,
+        { json: body },
+        {
+          name: "publish",
+          args: { draft: name, ...body },
+        },
+      )
+    ).json;
   }
 
   async releases(cursor: string | undefined): Promise<ReleasesPage> {
     const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-    return (await this.#request("GET", `/releases${query}`)).json;
+    return (
+      await this.#request("GET", `/releases${query}`, undefined, {
+        name: "list_releases",
+        args: cursor ? { cursor } : {},
+      })
+    ).json;
   }
 
+  /** Studio only (`services({ studioOnly })`): the deco Editor has no schema tool. */
   async pushSchema(text: string): Promise<{ etag: string; blocksMajor: number | null }> {
-    return (await this.#request("PUT", "/schema", { bytes: text })).json;
+    const target = await this.#resolveTarget();
+    if (target.tools) {
+      throw new CliError("the deco Editor takes no schema; push it to Studio", {
+        code: "bad_target",
+      });
+    }
+    return (await this.#request("PUT", "/schema", { bytes: text }, { name: "", args: {} })).json;
   }
 }
 

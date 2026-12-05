@@ -46,9 +46,15 @@ Flag values take `--name=value` or `--name value`. Boolean flags take no value
 | `DECO_SITE` | The Studio site of every remote command | none. Looked up in the environment, then `.env`, `.dev.vars`, `wrangler.jsonc`, `wrangler.json`, `wrangler.toml` (`vars.DECO_SITE`) in the root |
 | `DECO_TOKEN` | Bearer token for Studio (a Studio API key) | the output of `npx decocms auth token --target=<DECO_STUDIO_URL>` |
 | `DECO_STUDIO_URL` | Studio API base | `https://studio.decocms.com` |
+| `DECO_ORG` | The site's Studio organization (slug) | none: the one org of yours with exactly one project for `DECO_SITE` |
+| `DECO_EDITOR_URL` | deco Editor API base, for a site whose Studio project has "Editor v8" on | `https://editor.decocms.com` |
 
 Reads of production and of past revisions go to `https://delivery.decocms.com` with no token. Drafts
-are resolved through Studio, so they need one.
+are resolved through the content API, so they need one. Before its first content API call, a command
+finds the site's Studio project (`DECO_ORG`, else your orgs): with "Editor v8" on, drafts, push,
+publish and releases go to the deco Editor's CMS tools (`POST <DECO_EDITOR_URL>/api/<org>/<site>/tools/<tool>`) with your
+Studio login; a Studio API key (`DECO_TOKEN`) is refused there for now. `schema push` always goes to
+Studio.
 
 ## Exit codes
 
@@ -104,3 +110,6 @@ Per command, the result carries:
 | `not logged in to <studio>; run: npx decocms auth login --target=<studio>` | 3 | Log in, or set `DECO_TOKEN` |
 | `Studio answered 401: … (check DECO_TOKEN, or log in again with npx decocms auth login)` | 3 | New token |
 | `Studio (<url>) unreachable (…)` / `timed out`, `the CDN (…) unreachable (…)` | 4 | Network; retry |
+| `no Studio project of your organizations has site <site>; set DECO_ORG …` / `… projects … have site <site>` | 1 | Set `DECO_ORG`, or fix the project's site in Studio |
+| `site <site> uses the deco Editor, which doesn't take Studio API keys (DECO_TOKEN) yet; …` | 3 | Unset `DECO_TOKEN`, log in with `npx decocms auth login` |
+| `the CDN purge of latest.json failed …` (warning after `publish`) | 0 | The site may show the previous version for up to 1 h; publish again to retry the purge |
