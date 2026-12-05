@@ -52,7 +52,7 @@ Flag values take `--name=value` or `--name value`. Boolean flags take no value
 Reads of production and of past revisions go to `https://delivery.decocms.com` with no token. Drafts
 are resolved through the content API, so they need one. Before its first content API call, a command
 finds the site's Studio project (`DECO_ORG`, else your orgs): with "Editor v8" on, drafts, push,
-publish and releases go to the deco Editor (`<DECO_EDITOR_URL>/api/<org>/<site>/cms`) with your
+publish and releases go to the deco Editor's CMS tools (`POST <DECO_EDITOR_URL>/api/<org>/<site>/tools/<tool>`) with your
 Studio login; a Studio API key (`DECO_TOKEN`) is refused there for now. `schema push` always goes to
 Studio.
 

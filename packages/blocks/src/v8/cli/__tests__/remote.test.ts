@@ -923,14 +923,14 @@ describe("--json", () => {
 });
 
 describe("the backend: Studio, or the deco Editor for a site with Editor v8 on", () => {
-  const editorRoot = `/editor/api/${ORG}/${SITE}/cms`;
+  const editorRoot = `/editor/api/${ORG}/${SITE}/tools`;
   const editorV8 = (on: unknown = true) =>
     studio.orgs.set(ORG, [{ id: "prj_store", metadata: { siteSlug: SITE, editorV8: on } }]);
   /** As a person logged in with the Studio CLI, with the deco Editor on the fake server. */
   const viaEditor = (argv: string[], env: Record<string, string | undefined> = {}) =>
     deco(argv, { login: true, env: { DECO_EDITOR_URL: studio.editorUrl, ...env } });
   const content = () =>
-    studio.requests.filter((q) => q.path.includes("/cms/") || q.path.endsWith("/cms"));
+    studio.requests.filter((q) => q.path.includes("/cms/") || q.path.includes("/tools/"));
 
   it("isEditorV8Project counts only a strict true, as Studio's", () => {
     expect(isEditorV8Project({ editorV8: true })).toBe(true);
@@ -976,10 +976,28 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     const paths = content().map((q) => q.path);
     expect(paths.length).toBeGreaterThan(8);
     for (const path_ of paths) expect(path_.startsWith(`${editorRoot}/`)).toBe(true);
-    expect(paths).toContain(`${editorRoot}/drafts/pdp/rpc`);
-    expect(paths).toContain(`${editorRoot}/drafts/pdp/publish`);
-    expect(paths).toContain(`${editorRoot}/releases`);
+    // Every call is a typed tool: POST <root>/<tool> with its arguments, no path.
+    for (const tool of [
+      "create_draft",
+      "list_drafts",
+      "get_draft",
+      "content_rpc",
+      "publish",
+      "list_releases",
+      "delete_draft",
+    ]) {
+      expect(paths).toContain(`${editorRoot}/${tool}`);
+    }
+    const rpc = content().find((q) => q.path.endsWith("/content_rpc"))!;
+    expect(JSON.parse(rpc.body)).toMatchObject({
+      draft: "pdp",
+      calls: [{ method: "blocks.apply" }],
+    });
+    expect(JSON.parse(content().find((q) => q.path.endsWith("/publish"))!.body)).toEqual({
+      draft: "pdp",
+    });
     for (const q of content()) {
+      expect(q.method).toBe("POST");
       expect(q.headers.authorization).toBe(`Bearer ${TOKEN}`);
       expect(q.headers.origin).toBeUndefined();
     }
@@ -994,7 +1012,7 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     expect((await viaEditor(["drafts", "list"], { DECO_ORG: ORG })).code).toBe(0);
     expect(studio.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
       `POST /api/${ORG}/mcp/self`,
-      `GET ${editorRoot}/drafts`,
+      `POST ${editorRoot}/list_drafts`,
     ]);
     const elsewhere = await viaEditor(["drafts", "list", "--json"], { DECO_ORG: "other" });
     expect(elsewhere.code).toBe(1);
@@ -1006,7 +1024,7 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     editorV8();
     studio.sse = true;
     expect((await viaEditor(["drafts", "list"])).code).toBe(0);
-    expect(studio.requests.at(-1)!.path).toBe(`${editorRoot}/drafts`);
+    expect(studio.requests.at(-1)!.path).toBe(`${editorRoot}/list_drafts`);
   });
 
   it("no project with the site, or more than one, is an error that asks for DECO_ORG", async () => {
@@ -1024,7 +1042,7 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     expect(two.json.error.message).toContain("set DECO_ORG");
     expect(content()).toHaveLength(0);
     expect((await viaEditor(["drafts", "list"], { DECO_ORG: "other" })).code).toBe(0);
-    expect(studio.requests.at(-1)!.path).toBe(`/editor/api/other/${SITE}/cms/drafts`);
+    expect(studio.requests.at(-1)!.path).toBe(`/editor/api/other/${SITE}/tools/list_drafts`);
   });
 
   it("Studio down while placing the site is an error, never a fallback to Studio's content API", async () => {
@@ -1065,6 +1083,18 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     expect(studio.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
       `PUT /api/cms/${SITE}/schema`,
     ]);
+  });
+
+  it("a save racing a push answers the deco Editor's content_rpc with a conflict: exit 2", async () => {
+    editorV8();
+    studio.release({ home: hero("Home") });
+    await studio.save("pdp", {});
+    expect((await viaEditor(["pull", "--draft=pdp"])).code).toBe(0);
+    fixture.write(`.deco/blocks/${blockFileName("home")}`, serializeBlock(hero("Mine")));
+    studio.beforeApply = () => studio.save("pdp", { home: hero("Theirs") });
+    const r = await viaEditor(["push", "--draft=pdp"]);
+    expect(r.code).toBe(2);
+    expect(content().filter((q) => q.path.endsWith("/content_rpc"))).toHaveLength(1);
   });
 
   it("names the deco Editor in its errors; a failed CDN purge after a publish is a warning", async () => {

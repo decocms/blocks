@@ -16,9 +16,14 @@ export function isEditorV8Project(metadata: object | null | undefined): boolean 
 }
 
 export interface Backend {
-  /** The content API root: `<studio>/api/cms/<site>` or `<editor>/api/<org>/<site>/cms`. */
+  /**
+   * Studio's content API root, `<studio>/api/cms/<site>`, or the deco Editor's
+   * CMS tools, `<editor>/api/<org>/<site>/tools` (`POST <root>/<tool>`).
+   */
   root: string;
   service: "Studio" | "deco Editor";
+  /** `root` takes the deco Editor's typed tools, not Studio's paths. */
+  tools?: boolean;
 }
 
 interface Ctx {
@@ -152,7 +157,8 @@ export async function resolveBackend(ctx: Ctx): Promise<Backend> {
     );
   }
   return {
-    root: `${editorUrl(ctx.env)}/api/${encodeURIComponent(org)}/${encodeURIComponent(ctx.site)}/cms`,
+    root: `${editorUrl(ctx.env)}/api/${encodeURIComponent(org)}/${encodeURIComponent(ctx.site)}/tools`,
     service: "deco Editor",
+    tools: true,
   };
 }
