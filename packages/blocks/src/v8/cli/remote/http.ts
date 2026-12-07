@@ -1,8 +1,9 @@
 /**
  * The two services the remote commands talk to: the content API (the only
- * writer: Studio's, site-keyed at `/api/cms/<site>`, or, for a site with
- * "Editor v8" on, the deco Editor's typed CMS tools at
- * `POST /api/<org>/<site>/tools/<name>`, see `backend.ts`) and the public CDN
+ * writer: the deco Editor's typed CMS tools at
+ * `POST <editor>/api/cli/v1/<org>/<site>/tools/<name>`, see `backend.ts`;
+ * Studio's site-keyed `/api/cms/<site>` paths remain only for tests and a
+ * custom `root`) and the public CDN
  * (`latest.json`, the revision index; `blocks/<hash>.json`; `revisions/<id>/index.json`;
  * draft folders; read with no credential). Every
  * answer is mapped to an exit code here (spec: cli › Exit codes); the CLI
@@ -349,15 +350,16 @@ export class Studio {
     ).json;
   }
 
-  /** Studio only (`services({ studioOnly })`): the deco Editor has no schema tool. */
+  /** `deco schema push`: the site's schema (`schema.json`, what `schema.get` reads). `text` is a JSON object. */
   async pushSchema(text: string): Promise<{ etag: string; blocksMajor: number | null }> {
-    const target = await this.#resolveTarget();
-    if (target.tools) {
-      throw new CliError("the deco Editor takes no schema; push it to Studio", {
-        code: "bad_target",
-      });
-    }
-    return (await this.#request("PUT", "/schema", { bytes: text }, { name: "", args: {} })).json;
+    return (
+      await this.#request(
+        "PUT",
+        "/schema",
+        { bytes: text },
+        { name: "push_schema", args: { schema: JSON.parse(text) } },
+      )
+    ).json;
   }
 }
 

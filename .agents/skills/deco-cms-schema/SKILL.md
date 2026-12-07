@@ -17,8 +17,8 @@ Load this when you add or change props, when a Studio form looks wrong, or when
 1. `deco schema` reads the default export of `.deco/index.ts` (the block map).
    For each block it takes the first parameter's type and writes one JSON Schema
    per type into `.deco/schema.gen.json`.
-2. `deco schema push` uploads that file so Studio can draw forms. Until it runs,
-   Studio shows the old form.
+2. `deco schema push` uploads that file to the deco Editor so it can draw forms.
+   Until it runs, the editor shows the old form.
 3. `deco check` validates every saved block in content against the committed
    `.deco/schema.gen.json`.
 

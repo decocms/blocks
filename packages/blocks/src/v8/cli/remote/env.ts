@@ -1,12 +1,13 @@
 /**
  * Where the remote commands go and who they go as (spec: cli › The deco CLI):
- * `DECO_STUDIO_URL` (default `https://studio.decocms.com`), for a site whose
- * Studio project has "Editor v8" on the deco Editor at `DECO_EDITOR_URL`
- * (default `https://editor.decocms.com`; the org from `DECO_ORG`, else
- * looked up, see `backend.ts`), the bearer token
- * from `DECO_TOKEN` or else from Studio's CLI (`npx decocms auth token
- * --target=<url>`), and the public CDN. The blocks CLI has no login of its
- * own: the session is Studio CLI's.
+ * the deco Editor at `DECO_EDITOR_URL` (default `https://editor.decocms.com`;
+ * the org from `DECO_ORG`, else looked up there, see `backend.ts`) for every
+ * content call, `schema push` included, and the public CDN for reads. The
+ * bearer token is `DECO_TOKEN` (a Studio API key) or else Studio's CLI session
+ * (`npx decocms auth token --target=<DECO_STUDIO_URL>`): the blocks CLI has no
+ * login of its own, and the login stays Studio's, because the editor takes
+ * Studio's tokens and exchanges them for its app token. `DECO_STUDIO_URL` is
+ * used only for that login; the blocks CLI makes no HTTP call to Studio.
  */
 import { execFile } from "node:child_process";
 import { CliError, EXIT } from "../root.ts";
@@ -21,7 +22,7 @@ function withoutTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-/** The Studio API base, `DECO_STUDIO_URL` with no trailing `/`. */
+/** Studio's base, `DECO_STUDIO_URL` with no trailing `/`: the `--target` of Studio CLI's login only. */
 export function studioUrl(env: Env): string {
   const value = env.DECO_STUDIO_URL?.trim();
   return withoutTrailingSlash(value ? value : DEFAULT_STUDIO_URL);
@@ -36,11 +37,6 @@ export function editorUrl(env: Env): string {
 /** The site's Studio organization (its slug), `DECO_ORG`; `null` when unset. */
 export function orgSlug(env: Env): string | null {
   return env.DECO_ORG?.trim() || null;
-}
-
-/** Whether the token is `DECO_TOKEN`: a Studio API key (CI), not the Studio CLI's login. */
-export function usesApiKey(env: Env): boolean {
-  return Boolean(env.DECO_TOKEN?.trim());
 }
 
 /**

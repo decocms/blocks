@@ -1,4 +1,4 @@
-# Send the schema to Studio
+# Send the schema to the deco Editor
 
 Studio draws its editor forms from a schema the site sends. Studio never runs your code. If it has
 no schema for the site, or an old one, its forms are missing or wrong. This page takes a site from
@@ -10,7 +10,9 @@ no schema for the site, or an old one, its forms are missing or wrong. This page
   functions. Each function's first parameter type becomes a form.
 - `deco schema` reads that file with the site's own TypeScript and writes `.deco/schema.gen.json`.
   The file declares `"blocksMajor": 8`. Studio treats a site as v8 only from that field.
-- `deco schema push` uploads that file to Studio for the site named by `DECO_SITE`.
+- `deco schema push` uploads that file to the deco Editor (`DECO_EDITOR_URL`, default
+  `https://editor.decocms.com`) for the site named by `DECO_SITE`. It writes the site's `schema.json`,
+  which the editor reads to draw forms. No Studio switch ("Blocks v8 site") is needed.
 
 How a Props type maps to fields (JSDoc tags, widgets, shapes that break a form) is the
 `deco-cms-schema` skill.
@@ -80,7 +82,8 @@ Missing everywhere: exit 64 with
 
 ## Step 3: a token
 
-The CLI sends `Authorization: Bearer <token>` to Studio. It takes the token from:
+The CLI sends `Authorization: Bearer <token>` to the deco Editor, which checks it with Studio. It
+takes the token from:
 
 1. `DECO_TOKEN`, when set (use a Studio API key; this is the CI path);
 2. else the output of `npx decocms auth token --target=<DECO_STUDIO_URL>` (Studio CLI's session; the
@@ -88,11 +91,13 @@ The CLI sends `Authorization: Bearer <token>` to Studio. It takes the token from
    `deco login` prints that command.
 
 No token: exit 3, `not logged in to https://studio.decocms.com; run: npx decocms auth login --target=https://studio.decocms.com`.
-A token Studio rejects: exit 3, `Studio answered 401: … (check DECO_TOKEN, or log in again with npx decocms auth login)`.
-A 403 is also exit 3: Studio refused the token for this site.
+A token rejected: exit 3, `deco Editor answered 401: … (check DECO_TOKEN, or log in again with npx decocms auth login)`.
+A 403 is also exit 3: the token has no `editor:draft.write` for this site.
 
-`DECO_STUDIO_URL` changes the Studio API base (default `https://studio.decocms.com`). Leave it unset
-unless you run a local or staging Studio.
+`DECO_STUDIO_URL` is only the `--target` of the Studio CLI's login (default
+`https://studio.decocms.com`). `DECO_EDITOR_URL` changes the deco Editor base. Leave both unset
+unless you run a local or staging service. `DECO_ORG` names the site's organization when the editor
+cannot find exactly one (`site_not_found`, `site_ambiguous`: exit 1).
 
 ## Step 4: push it
 
@@ -100,7 +105,7 @@ unless you run a local or staging Studio.
 npx deco schema push
 ```
 
-It reads `.deco/schema.gen.json` as it is on disk (it does not regenerate it) and sends it to Studio.
+It reads `.deco/schema.gen.json` as it is on disk (it does not regenerate it) and sends it to the deco Editor.
 Success:
 
 ```text
@@ -115,9 +120,10 @@ pushed .deco/schema.gen.json (a v8 schema)
 | `no .deco/schema.gen.json; run deco schema first` | 1 | Run `deco schema` |
 | `.deco/schema.gen.json: invalid JSON: …` | 1 | Regenerate it |
 | `deco schema push takes no --watch or --check` | 64 | Drop the flag |
-| `Studio (…) unreachable (…)` / `timed out` | 4 | Network; retry |
+| `deco Editor (…) unreachable (…)` / `timed out` | 4 | Network; retry |
+| `no project of your organizations has site …; set DECO_ORG` | 1 | Set `DECO_ORG`, or check `DECO_SITE` |
 
-Reload Studio. The forms now follow the pushed schema.
+Reload the editor. The forms now follow the pushed schema.
 
 ## Step 5: push it on every production deploy
 

@@ -2,8 +2,8 @@
  * The remote content commands (spec: cli › The deco CLI): `login`, `pull`,
  * `diff`, `push`, `publish`, `drafts`, `releases`, the remote sources of
  * `check`, and `schema push`. The site is `DECO_SITE` (`resolveSite`). Writes go through the content
- * API, Studio's or, for a site with "Editor v8" on, the deco Editor's (`backend.ts`; `schema push`
- * always goes to Studio); only public reads go straight to the CDN. Nothing here retries and nothing
+ * API, the deco Editor's (`backend.ts`), `schema push` included; only public reads go straight to the
+ * CDN. Studio is reached only through Studio's own CLI for the login token (`env.ts`). Nothing here retries and nothing
  * publishes as a side effect: only `deco publish` goes live.
  */
 import fs from "node:fs";
@@ -75,15 +75,11 @@ export interface RemoteContext {
 }
 
 /**
- * The command's clients. The content API is the site's backend (Studio, or
- * the deco Editor), resolved once, at the command's first call to it, so a
- * command that only reads the CDN needs no login; `studioOnly` (schema push)
- * always talks to Studio.
+ * The command's clients. The content API is the deco Editor's, resolved once
+ * (the site's org), at the command's first call to it, so a command that only
+ * reads the CDN needs no login.
  */
-function services(
-  ctx: RemoteContext,
-  options: { studioOnly?: boolean } = {},
-): { site: string; studio: Studio; delivery: Delivery } {
+function services(ctx: RemoteContext): { site: string; studio: Studio; delivery: Delivery } {
   const { site } = resolveSite(ctx.paths, ctx.env);
   let token: Promise<string> | undefined;
   const getToken = () => {
@@ -95,9 +91,7 @@ function services(
     site,
     fetch: ctx.fetch,
     token: getToken,
-    root: options.studioOnly
-      ? undefined
-      : () => resolveBackend({ env: ctx.env, site, token: getToken, fetch: ctx.fetch }),
+    root: () => resolveBackend({ env: ctx.env, site, token: getToken, fetch: ctx.fetch }),
   });
   return { site, studio, delivery: new Delivery(deliveryUrl(ctx.env), site, ctx.fetch) };
 }
@@ -830,7 +824,7 @@ export async function remoteBlocks(
 }
 
 export async function schemaPush(ctx: RemoteContext): Promise<Outcome> {
-  const { studio } = services(ctx, { studioOnly: true });
+  const { studio } = services(ctx);
   let text: string;
   try {
     text = fs.readFileSync(ctx.paths.schema, "utf8");

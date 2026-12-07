@@ -18,7 +18,7 @@ The same commands are importable from `@decocms/blocks/cli` (`runCli`, `schema`,
 | `deco check` | `--draft=<name>` \| `--revision=<id>` | Content against `.deco/schema.gen.json` |
 | `deco content` | `--watch` | `.deco/blocks` into `.deco/blocks.gen.ts`, for content without a site |
 | `deco schema` | `--watch` \| `--check` | `.deco/index.ts` into `.deco/schema.gen.json` |
-| `deco schema push` | | Uploads `.deco/schema.gen.json` to Studio |
+| `deco schema push` | | Uploads `.deco/schema.gen.json` to the deco Editor |
 | `deco skills install` | `--dir=<path>` | 8.11.0+. Copies the agent skills this `@decocms/blocks` ships into `.claude/skills/<skill>/` (or `--dir`, relative to the folder that contains `.deco/`). Replaces each shipped skill's folder whole, leaves other folders alone, no network. No `.deco/`: exit 1 |
 | `deco help`, `--help`, `-h` | | Usage (exit 0). No command at all prints usage and exits 64 |
 
@@ -44,28 +44,30 @@ Flag values take `--name=value` or `--name value`. Boolean flags take no value
 | Variable | Used for | Default |
 |---|---|---|
 | `DECO_SITE` | The Studio site of every remote command | none. Looked up in the environment, then `.env`, `.dev.vars`, `wrangler.jsonc`, `wrangler.json`, `wrangler.toml` (`vars.DECO_SITE`) in the root |
-| `DECO_TOKEN` | Bearer token for Studio (a Studio API key) | the output of `npx decocms auth token --target=<DECO_STUDIO_URL>` |
-| `DECO_STUDIO_URL` | Studio API base | `https://studio.decocms.com` |
-| `DECO_ORG` | The site's Studio organization (slug) | none: the one org of yours with exactly one project for `DECO_SITE` |
-| `DECO_EDITOR_URL` | deco Editor API base, for a site whose Studio project has "Editor v8" on | `https://editor.decocms.com` |
+| `DECO_TOKEN` | Bearer token (a Studio API key) | the output of `npx decocms auth token --target=<DECO_STUDIO_URL>` |
+| `DECO_EDITOR_URL` | deco Editor base: the content API of every remote command, `schema push` included | `https://editor.decocms.com` |
+| `DECO_ORG` | The site's Studio organization (slug) | none: the deco Editor finds the one org of yours with exactly one project for `DECO_SITE` |
+| `DECO_STUDIO_URL` | Studio's base, only as the `--target` of the Studio CLI's login (`npx decocms auth login` / `auth token`) | `https://studio.decocms.com` |
 
 Reads of production and of past revisions go to `https://delivery.decocms.com` with no token. Drafts
-are resolved through the content API, so they need one. Before its first content API call, a command
-finds the site's Studio project (`DECO_ORG`, else your orgs): with "Editor v8" on, drafts, push,
-publish and releases go to the deco Editor's CMS tools (`POST <DECO_EDITOR_URL>/api/<org>/<site>/tools/<tool>`) with your
-Studio login; a Studio API key (`DECO_TOKEN`) is refused there for now. `schema push` always goes to
-Studio.
+are resolved through the content API, so they need one. The content API is the deco Editor's CLI API
+for every site: drafts, push, publish, releases and `schema push` call its CMS tools
+(`POST <DECO_EDITOR_URL>/api/cli/v1/<org>/<site>/tools/<tool>`). The org is `DECO_ORG`, else the
+editor finds it (`GET <DECO_EDITOR_URL>/api/cli/v1/sites/<site>`). Both a Studio API key
+(`DECO_TOKEN`) and the Studio CLI's login work. The CLI makes no HTTP call to Studio, and no Studio
+switch ("Blocks v8 site", "Editor v8") is needed. The login itself stays Studio's: the deco Editor
+takes Studio's tokens.
 
 ## Exit codes
 
 | Code | Name | When |
 |---|---|---|
 | 0 | ok | |
-| 1 | failed | `deco check` found errors; `deco schema` had errors or `--check` found the file missing or stale; a bad local file; the CDN answered 4xx; Studio answered another 4xx; any other failure |
+| 1 | failed | `deco check` found errors; `deco schema` had errors or `--check` found the file missing or stale; a bad local file; the CDN answered 4xx; the deco Editor answered another 4xx (for example `site_not_found`, `site_ambiguous`: set `DECO_ORG`); any other failure |
 | 2 | conflict | `deco push`: a block changed in the draft since your pull |
-| 3 | auth | No token; Studio answered 401 or 403; a save refused as unauthorized |
-| 4 | network | Studio or the CDN unreachable or timed out (Studio 120 s, CDN 10 s); a 5xx |
-| 5 | busy | Studio answered 429, 503 `unavailable`, or 409 `production_moved`; a save stopped part way. Run the same command again |
+| 3 | auth | No token; the deco Editor answered 401 or 403 (Studio refused the token, or the token has no access to the site); a save refused as unauthorized |
+| 4 | network | The deco Editor or the CDN unreachable or timed out (editor 120 s, CDN 10 s); a 5xx |
+| 5 | busy | The deco Editor answered 429, 503 `unavailable`, or 409 `production_moved`; a save stopped part way. Run the same command again |
 | 64 | usage | Unknown command or flag, bad flag value, bad draft or revision name, missing `--draft`, no `DECO_SITE`, no `.deco/` for a remote command |
 
 `deco check` and the local commands exit 1 (not 64) when no `.deco/` is found.
