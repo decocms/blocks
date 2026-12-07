@@ -12,12 +12,12 @@ import { toJSONAsync } from "seroval";
 const PORT = Number(process.env.SMOKE_PORT ?? 8811);
 const DRAFT_PORT = PORT + 1;
 const BASE = `http://127.0.0.1:${PORT}`;
-const POINTER = `127.0.0.1:${DRAFT_PORT}/drafts/main/index.json@v1`;
-const GONE_POINTER = `127.0.0.1:${DRAFT_PORT}/drafts/gone/index.json@v1`;
+const POINTER = `127.0.0.1:${DRAFT_PORT}/sites/tanstack-worker-smoke/drafts/main/index.json@v1`;
+const GONE_POINTER = `127.0.0.1:${DRAFT_PORT}/sites/tanstack-worker-smoke/drafts/gone/index.json@v1`;
 
 const draftServer = createServer((req, res) => {
   // The draft folder's index (an empty draft); any other draft is gone.
-  if (req.url !== "/drafts/main/index.json") return void res.writeHead(404).end("not found");
+  if (req.url !== "/sites/tanstack-worker-smoke/drafts/main/index.json") return void res.writeHead(404).end("not found");
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({ names: [] }));
 });

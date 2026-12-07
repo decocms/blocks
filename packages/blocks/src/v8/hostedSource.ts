@@ -25,6 +25,8 @@ export type ReleasePreviewHosts = readonly string[] | "every" | "local" | "unkno
 
 export interface HostedSource {
   readonly [HOSTED]: true;
+  /** The site the loader reads from the delivery CDN. */
+  readonly site: string;
   /** The `interval` the loader was created with; `createCMS` reads it. */
   readonly interval: number | undefined;
   /** Bodies by hash, shared by every request of the isolate. */

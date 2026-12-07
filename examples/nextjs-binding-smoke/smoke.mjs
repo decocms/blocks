@@ -16,7 +16,7 @@ const PORT = Number(process.env.SMOKE_PORT ?? 8821);
 const DRAFT_PORT = PORT + 1;
 const OTLP_PORT = PORT + 2;
 const BASE = `http://127.0.0.1:${PORT}`;
-const POINTER = `127.0.0.1:${DRAFT_PORT}/drafts/main/index.json@v1`;
+const POINTER = `127.0.0.1:${DRAFT_PORT}/sites/binding-smoke/drafts/main/index.json@v1`;
 const DECO_HOST = { "x-forwarded-host": "binding-smoke.deco.site" };
 const COOKIE = { cookie: `__deco_draft=${encodeURIComponent(POINTER)}` };
 
@@ -26,8 +26,8 @@ const draftServer = createServer((req, res) => {
   // Any other draft is gone (Studio deleted it).
   // The draft folder: its index and the one file it names.
   const files = {
-    "/drafts/main/index.json": { names: ["ShirtPage"] },
-    "/drafts/main/ShirtPage.json": { operation: "set", data: shirt },
+    "/sites/binding-smoke/drafts/main/index.json": { names: ["ShirtPage"] },
+    "/sites/binding-smoke/drafts/main/ShirtPage.json": { operation: "set", data: shirt },
   };
   const body = files[req.url ?? ""];
   if (body === undefined) return void res.writeHead(404).end("not found");
@@ -167,7 +167,7 @@ try {
     off.res.headers.get("cache-control"),
   );
 
-  const gone = await get(`/summer-shirt/p?__draft=${encodeURIComponent(`127.0.0.1:${DRAFT_PORT}/drafts/gone/index.json@v1`)}`, DECO_HOST);
+  const gone = await get(`/summer-shirt/p?__draft=${encodeURIComponent(`127.0.0.1:${DRAFT_PORT}/sites/binding-smoke/drafts/gone/index.json@v1`)}`, DECO_HOST);
   check(
     "a link to a deleted draft renders the published page with the notice, never a 500",
     gone.res.status === 200 &&
