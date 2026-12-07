@@ -123,7 +123,7 @@ const sitemap = pages!
   .map((p) => p.path!);
 ```
 
-On production deploys, CI runs `deco schema && deco schema push` so Studio draws forms from the deployed code; a team that wants the guard adds `deco check`, which checks production (the live release, from the CDN) against the code. The `deco` CLI also edits content remotely, through the Studio API (log in once with `npx decocms auth login`, or set `DECO_TOKEN` to a Studio API key). It talks to the site named by `DECO_SITE`: the environment's, else the first of `.env`, `.dev.vars`, then `vars.DECO_SITE` in `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`, in the folder that contains `.deco/`; Studio knows the site's organization.
+On production deploys, CI runs `deco schema && deco schema push` so the deco Editor draws forms from the deployed code; a team that wants the guard adds `deco check`, which checks production (the live release, from the CDN) against the code. The `deco` CLI also edits content remotely, through the deco Editor's CLI API (`DECO_EDITOR_URL`, default `https://editor.decocms.com`; the CLI makes no call to Studio). Log in once with Studio's CLI (`npx decocms auth login`), or set `DECO_TOKEN` to a Studio API key. It talks to the site named by `DECO_SITE`: the environment's, else the first of `.env`, `.dev.vars`, then `vars.DECO_SITE` in `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`, in the folder that contains `.deco/`; the editor finds the site's organization (or set `DECO_ORG`).
 
 ```bash
 deco pull                         # production into .deco/blocks (git-ignored); or --draft=<name>

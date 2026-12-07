@@ -9,7 +9,9 @@ code. Each of the three can break the others if they go out in the wrong order.
 |---|---|---|---|
 | `DECO_SITE` | the CLI; your code, to pass `createCMS({ site })` | no | `wrangler.jsonc` `vars` (Workers), `.env`, or CI env. The CLI also reads `.dev.vars` |
 | `DECO_TOKEN` | the CLI only | **yes** | CI secrets, or your shell. Never in the site's runtime env or in git |
-| `DECO_STUDIO_URL` | the CLI only | no | Unset, except for a local or staging Studio |
+| `DECO_EDITOR_URL` | the CLI only | no | Unset, except for a local or staging deco Editor |
+| `DECO_ORG` | the CLI only | no | Unset, unless the editor cannot find the site's org |
+| `DECO_STUDIO_URL` | the CLI's login only | no | Unset, except for a local or staging Studio |
 | `DECO_STUDIO_ORIGIN` | the bindings, at runtime | no | Unset, except to trust a local Studio's origin |
 | the site token passed as `createCMS({ token })` | your code | **yes** | A runtime secret (for example a Worker secret). Only for hosted telemetry |
 

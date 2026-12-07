@@ -425,6 +425,22 @@ export async function startFakeStudio(): Promise<FakeStudio> {
         return res.end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
       }
 
+      // The deco Editor's org lookup: the one project of the person's orgs with the site.
+      const lookup = /^\/editor\/api\/cli\/v1\/sites\/([^/]+)$/.exec(url.pathname);
+      if (lookup && req.method === "GET") {
+        if (answerInjected("LOOKUP")) return;
+        if (req.headers.authorization !== `Bearer ${TOKEN}`)
+          return send(401, { error: "Unauthorized", code: "unauthenticated" });
+        const site = decodeURIComponent(lookup[1]!);
+        const found = [...fake.orgs].flatMap(([org, projects]) =>
+          projects.filter((p: any) => p?.metadata?.siteSlug === site).map(() => org),
+        );
+        if (found.length === 0) return send(404, { error: "no project", code: "site_not_found" });
+        if (found.length > 1)
+          return send(409, { error: "several", code: "site_ambiguous", orgs: [...new Set(found)] });
+        return send(200, { org: found[0], site });
+      }
+
       // The content API: Studio's (`/api/cms/<site>`), or the deco Editor's CMS
       // tools (`/editor/api/<org>/<site>/tools/<name>`, typed arguments, MCP's
       // `CallToolResult`), served here by the same routes.
@@ -432,7 +448,7 @@ export async function startFakeStudio(): Promise<FakeStudio> {
       const studioRoute = /^\/api\/cms\/([^/]+)(\/.*)?$/.exec(url.pathname);
       const editorRoute =
         req.method === "POST"
-          ? /^\/editor\/api\/([^/]+)\/([^/]+)\/tools\/([a-z_]+)$/.exec(url.pathname)
+          ? /^\/editor\/api\/cli\/v1\/([^/]+)\/([^/]+)\/tools\/([a-z_]+)$/.exec(url.pathname)
           : null;
       let method = req.method ?? "GET";
       let reqBody = body;
@@ -461,6 +477,7 @@ export async function startFakeStudio(): Promise<FakeStudio> {
             args.message === undefined ? {} : { message: args.message },
           ],
           list_releases: ["GET", "/releases", undefined],
+          push_schema: ["PUT", "/schema", args.schema],
         };
         const m = mapped[tool.name];
         if (!m) return send(404, { error: `Unknown tool: ${tool.name}` });
@@ -624,6 +641,7 @@ export async function startFakeStudio(): Promise<FakeStudio> {
   fake.editorUrl = `http://127.0.0.1:${port}/editor`;
   fake.env = {
     DECO_STUDIO_URL: fake.studioUrl,
+    DECO_EDITOR_URL: fake.editorUrl,
     DECO_DELIVERY_URL: fake.deliveryUrl,
     DECO_TOKEN: TOKEN,
   };

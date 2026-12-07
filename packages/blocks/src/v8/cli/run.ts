@@ -102,7 +102,7 @@ Commands:
             a site: createCMS({ blocks, content }))
   schema    turn the types in .deco/index.ts into .deco/schema.gen.json
             (--check: write nothing, fail when the file is out of date; for CI)
-            schema push: upload it so Studio can draw forms (CI, on production deploys)
+            schema push: upload it to the deco Editor so it can draw forms (CI, on deploys)
   skills    skills install: copy the agent skills of this @decocms/blocks into the site,
             one folder per skill in .claude/skills (or --dir, relative to the folder that
             contains .deco/); replaces those folders, leaves other skills alone; offline
@@ -115,11 +115,11 @@ Every command finds .deco/ by walking up from the current folder, or takes --roo
 Every command takes --json (one JSON object on stdout) and --color or --no-color.
 Site: DECO_SITE, from the environment, else .env, .dev.vars, then vars.DECO_SITE in
 wrangler.jsonc, wrangler.json or wrangler.toml (in the folder that contains .deco/).
-Studio: DECO_STUDIO_URL (default https://studio.decocms.com); token: DECO_TOKEN, else
-npx decocms auth token. A site whose Studio project has "Editor v8" on keeps its drafts
-and releases in the deco Editor: DECO_EDITOR_URL (default https://editor.decocms.com),
-the Studio login only (no DECO_TOKEN); DECO_ORG names the site's org (else it is looked
-up). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
+Content API: the deco Editor, DECO_EDITOR_URL (default https://editor.decocms.com), for
+drafts, push, publish, releases and schema push; DECO_ORG names the site's org (else the
+editor looks it up). Token: DECO_TOKEN (a Studio API key), else npx decocms auth token
+(the Studio login; DECO_STUDIO_URL, default https://studio.decocms.com, is its --target
+only). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
 5 busy (run again), 64 usage.`;
 
 export type ParsedFlags = Record<string, string | boolean | string[]>;

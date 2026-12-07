@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { blockVersion } from "../../../protocol/canonical";
 import { blockFileName, serializeBlock } from "../../../protocol/keys";
 import { TOMBSTONE_VERSION } from "../../../protocol/storage";
-import { isEditorV8Project } from "../remote/backend";
 import { packBatches } from "../remote/commands";
 import { commandFor } from "../remote/env";
 import { applyRequestBody, Delivery, exitCodeForStatus, layer } from "../remote/http";
@@ -69,8 +68,8 @@ function pullJson(): any {
 }
 function rpcCalls() {
   return studio.requests
-    .filter((r) => r.path.endsWith("/rpc"))
-    .map((r) => JSON.parse(r.body).params);
+    .filter((r) => r.path.endsWith("/tools/content_rpc"))
+    .map((r) => JSON.parse(r.body).calls[0].params);
 }
 
 describe("deco login", () => {
@@ -136,9 +135,11 @@ describe("the site: DECO_SITE", () => {
     expect(studio.requests).toHaveLength(0);
   });
 
-  it("Studio is called at /api/cms/<site>, no org; an unknown site exits 1", async () => {
+  it("the deco Editor is called at /api/cli/v1/<org>/<site>; an unknown site exits 1", async () => {
     expect((await deco(["drafts", "list"])).code).toBe(0);
-    expect(studio.requests.at(-1)!.path).toBe(`/api/cms/${SITE}/drafts`);
+    expect(studio.requests.at(-1)!.path).toBe(
+      `/editor/api/cli/v1/${ORG}/${SITE}/tools/list_drafts`,
+    );
     const r = await deco(["drafts", "list", "--json"], { env: { DECO_SITE: "elsewhere" } });
     expect(r.code).toBe(1);
     expect(r.json.error.code).toBe("site_not_found");
@@ -713,14 +714,17 @@ describe("deco drafts and releases", () => {
     const created = await deco(["drafts", "new", "feature/x", "--json"]);
     expect(created.code).toBe(0);
     expect(created.json.draft).toMatchObject({ name: "feature/x", created: true });
-    // The name travels encoded: a / is %2F in the path.
-    expect(studio.requests.at(-1)!.path).toBe(`/api/cms/${SITE}/drafts`);
+    // The name travels as a tool argument, not in the path.
+    expect(studio.requests.at(-1)!.path).toBe(
+      `/editor/api/cli/v1/${ORG}/${SITE}/tools/create_draft`,
+    );
+    expect(JSON.parse(studio.requests.at(-1)!.body)).toEqual({ draft: "feature/x" });
     expect((await deco(["drafts", "new", "feature/x", "--json"])).json.draft.created).toBe(false);
     const list = await deco(["drafts", "list", "--json"]);
     expect(list.json.drafts.map((d: { name: string }) => d.name)).toEqual(["feature/x"]);
     const url = await deco(["drafts", "url", "feature/x"]);
     expect(url.text).toMatch(/^https:\/\/www\.store\.test\/\?__draft=/);
-    expect(studio.requests.at(-1)!.path).toBe(`/api/cms/${SITE}/drafts/feature%2Fx`);
+    expect(studio.requests.at(-1)!.path).toBe(`/editor/api/cli/v1/${ORG}/${SITE}/tools/get_draft`);
     expect((await deco(["drafts", "discard", "feature/x"])).code).toBe(0);
     expect(studio.drafts.size).toBe(0);
     expect((await deco(["drafts", "url", "feature/x"])).code).toBe(1);
@@ -788,16 +792,19 @@ describe("deco drafts and releases", () => {
 });
 
 describe("deco schema push and the token", () => {
-  it("uploads .deco/schema.gen.json byte for byte", async () => {
+  it("sends .deco/schema.gen.json to the deco Editor's push_schema tool, with no Studio call", async () => {
     const text = '{\n  "blocksMajor": 8,\n  "x": "é"\n}\n';
     fixture.write(".deco/schema.gen.json", text);
     const r = await deco(["schema", "push", "--json"]);
     expect(r.code).toBe(0);
     expect(r.json).toEqual({ ok: true, etag: "schemaetag", blocksMajor: 8 });
-    expect(studio.schema).toBe(text);
+    expect(JSON.parse(studio.schema!)).toEqual(JSON.parse(text));
     const put = studio.requests.at(-1)!;
-    expect(put.method).toBe("PUT");
+    expect(put.method).toBe("POST");
+    expect(put.path).toBe(`/editor/api/cli/v1/${ORG}/${SITE}/tools/push_schema`);
+    expect(JSON.parse(put.body)).toEqual({ schema: JSON.parse(text) });
     expect(put.headers["content-type"]).toBe("application/json");
+    expect(studio.requests.some((q) => !q.path.startsWith("/editor/"))).toBe(false);
     fs.rmSync(path.join(fixture.root, ".deco/schema.gen.json"));
     expect((await deco(["schema", "push"])).code).toBe(1);
     expect((await deco(["schema", "pull"])).code).toBe(64);
@@ -809,7 +816,11 @@ describe("deco schema push and the token", () => {
     const code = await runCli(["drafts", "list"], {
       cwd: fixture.root,
       reporter: out,
-      env: { DECO_STUDIO_URL: `${studio.studioUrl}/`, DECO_DELIVERY_URL: studio.deliveryUrl },
+      env: {
+        DECO_STUDIO_URL: `${studio.studioUrl}/`,
+        DECO_EDITOR_URL: studio.editorUrl,
+        DECO_DELIVERY_URL: studio.deliveryUrl,
+      },
       runCommand: async (file, args) => {
         calls.push([file, ...args]);
         return `${TOKEN}\n`;
@@ -820,7 +831,7 @@ describe("deco schema push and the token", () => {
     const empty = await runCli(["drafts", "list"], {
       cwd: fixture.root,
       reporter: recorder(),
-      env: { DECO_STUDIO_URL: studio.studioUrl },
+      env: { DECO_STUDIO_URL: studio.studioUrl, DECO_EDITOR_URL: studio.editorUrl },
       runCommand: async () => "  \n",
     });
     expect(empty).toBe(3);
@@ -922,44 +933,35 @@ describe("--json", () => {
   });
 });
 
-describe("the backend: Studio, or the deco Editor for a site with Editor v8 on", () => {
-  const editorRoot = `/editor/api/${ORG}/${SITE}/tools`;
-  const editorV8 = (on: unknown = true) =>
-    studio.orgs.set(ORG, [{ id: "prj_store", metadata: { siteSlug: SITE, editorV8: on } }]);
-  /** As a person logged in with the Studio CLI, with the deco Editor on the fake server. */
+describe("the backend: the deco Editor's CLI API, for every site", () => {
+  const editorRoot = `/editor/api/cli/v1/${ORG}/${SITE}/tools`;
+  /** As a person logged in with the Studio CLI. */
   const viaEditor = (argv: string[], env: Record<string, string | undefined> = {}) =>
-    deco(argv, { login: true, env: { DECO_EDITOR_URL: studio.editorUrl, ...env } });
-  const content = () =>
-    studio.requests.filter((q) => q.path.includes("/cms/") || q.path.includes("/tools/"));
+    deco(argv, { login: true, env });
+  const content = () => studio.requests.filter((q) => q.path.includes("/tools/"));
+  const notStudio = () =>
+    expect(
+      studio.requests.filter((q) => !q.path.startsWith("/editor/") && !q.path.startsWith("/cdn/")),
+    ).toEqual([]);
 
-  it("isEditorV8Project counts only a strict true, as Studio's", () => {
-    expect(isEditorV8Project({ editorV8: true })).toBe(true);
-    for (const value of [false, "true", 1, null, undefined]) {
-      expect(isEditorV8Project({ editorV8: value })).toBe(false);
+  it("finds the site's org on the editor, then calls its tools; Studio is never called, whatever the project's switches", async () => {
+    for (const metadata of [
+      { siteSlug: SITE },
+      { siteSlug: SITE, editorV8: false, blocksV8: false },
+    ]) {
+      studio.orgs.set(ORG, [{ id: "prj_store", metadata }]);
+      studio.requests.length = 0;
+      const r = await viaEditor(["drafts", "list"]);
+      expect(r.code).toBe(0);
+      expect(studio.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
+        `GET /editor/api/cli/v1/sites/${SITE}`,
+        `POST ${editorRoot}/list_drafts`,
+      ]);
+      expect(studio.requests[0]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
     }
-    expect(isEditorV8Project(null)).toBe(false);
-    expect(isEditorV8Project(undefined)).toBe(false);
   });
 
-  it("flag off (or not strictly true): Studio, after finding the site's org and project", async () => {
-    editorV8("true");
-    const r = await viaEditor(["drafts", "list"]);
-    expect(r.code).toBe(0);
-    expect(studio.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
-      "GET /api/_me/organizations",
-      `POST /api/${ORG}/mcp/self`,
-      `GET /api/cms/${SITE}/drafts`,
-    ]);
-    const rpc = JSON.parse(studio.requests[1]!.body);
-    expect(rpc).toMatchObject({
-      method: "tools/call",
-      params: { name: "COLLECTION_VIRTUAL_MCP_LIST", arguments: { limit: 500 } },
-    });
-    expect(studio.requests[1]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
-  });
-
-  it("flag on: drafts, push, publish and releases go to the deco Editor, as the Studio login", async () => {
-    editorV8();
+  it("drafts, push, publish, releases and schema push all go to the deco Editor", async () => {
     studio.release({ home: hero("Home") });
     expect((await viaEditor(["drafts", "new", "pdp"])).code).toBe(0);
     const list = await viaEditor(["drafts", "list", "--json"]);
@@ -973,10 +975,10 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     expect(published.json).toMatchObject({ ok: true, result: "published" });
     expect((await viaEditor(["releases"])).code).toBe(0);
     expect((await viaEditor(["drafts", "discard", "pdp"])).code).toBe(0);
+    fixture.write(".deco/schema.gen.json", '{"blocksMajor":8}');
+    expect((await viaEditor(["schema", "push"])).code).toBe(0);
     const paths = content().map((q) => q.path);
-    expect(paths.length).toBeGreaterThan(8);
     for (const path_ of paths) expect(path_.startsWith(`${editorRoot}/`)).toBe(true);
-    // Every call is a typed tool: POST <root>/<tool> with its arguments, no path.
     for (const tool of [
       "create_draft",
       "list_drafts",
@@ -985,6 +987,7 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
       "publish",
       "list_releases",
       "delete_draft",
+      "push_schema",
     ]) {
       expect(paths).toContain(`${editorRoot}/${tool}`);
     }
@@ -1001,30 +1004,27 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
       expect(q.headers.authorization).toBe(`Bearer ${TOKEN}`);
       expect(q.headers.origin).toBeUndefined();
     }
+    notStudio();
   });
 
-  it("the org is looked up once per command; DECO_ORG skips the org list", async () => {
-    editorV8();
+  it("a Studio API key (DECO_TOKEN) is sent to the deco Editor as is", async () => {
+    const r = await deco(["drafts", "list"]);
+    expect(r.code).toBe(0);
+    expect(content().at(-1)!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    fixture.write(".deco/schema.gen.json", '{"blocksMajor":8}');
+    expect((await deco(["schema", "push"])).code).toBe(0);
+    expect(studio.requests.at(-1)!.path).toBe(`${editorRoot}/push_schema`);
+    notStudio();
+  });
+
+  it("the org is looked up once per command; DECO_ORG skips the lookup", async () => {
     await viaEditor(["publish", "--draft=nope"]);
-    expect(studio.requests.filter((q) => q.path.endsWith("/mcp/self"))).toHaveLength(1);
+    expect(studio.requests.filter((q) => q.path.includes("/cli/v1/sites/"))).toHaveLength(1);
     studio.requests.length = 0;
-    studio.orgs.set("other", []);
-    expect((await viaEditor(["drafts", "list"], { DECO_ORG: ORG })).code).toBe(0);
+    expect((await viaEditor(["drafts", "list"], { DECO_ORG: "other" })).code).toBe(1);
     expect(studio.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
-      `POST /api/${ORG}/mcp/self`,
-      `POST ${editorRoot}/list_drafts`,
+      `POST /editor/api/cli/v1/other/${SITE}/tools/list_drafts`,
     ]);
-    const elsewhere = await viaEditor(["drafts", "list", "--json"], { DECO_ORG: "other" });
-    expect(elsewhere.code).toBe(1);
-    expect(elsewhere.json.error.code).toBe("site_not_found");
-    expect(elsewhere.json.error.message).toContain("no Studio project of org other has site store");
-  });
-
-  it("reads the project list sent as one SSE event", async () => {
-    editorV8();
-    studio.sse = true;
-    expect((await viaEditor(["drafts", "list"])).code).toBe(0);
-    expect(studio.requests.at(-1)!.path).toBe(`${editorRoot}/list_drafts`);
   });
 
   it("no project with the site, or more than one, is an error that asks for DECO_ORG", async () => {
@@ -1034,59 +1034,32 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
     expect(none.json.error.code).toBe("site_not_found");
     expect(none.json.error.message).toContain("set DECO_ORG");
     studio.orgs.set(ORG, [{ id: "p1", metadata: { siteSlug: SITE } }]);
-    studio.orgs.set("other", [{ id: "p2", metadata: { siteSlug: SITE, editorV8: true } }]);
+    studio.orgs.set("other", [{ id: "p2", metadata: { siteSlug: SITE } }]);
     const two = await viaEditor(["drafts", "list", "--json"]);
     expect(two.code).toBe(1);
     expect(two.json.error.code).toBe("site_ambiguous");
     expect(two.json.error.message).toContain("acme, other");
-    expect(two.json.error.message).toContain("set DECO_ORG");
     expect(content()).toHaveLength(0);
     expect((await viaEditor(["drafts", "list"], { DECO_ORG: "other" })).code).toBe(0);
-    expect(studio.requests.at(-1)!.path).toBe(`/editor/api/other/${SITE}/tools/list_drafts`);
+    expect(studio.requests.at(-1)!.path).toBe(`/editor/api/cli/v1/other/${SITE}/tools/list_drafts`);
   });
 
-  it("Studio down while placing the site is an error, never a fallback to Studio's content API", async () => {
-    editorV8();
-    studio.inject.set("ORGS", [{ status: 0, destroy: true }]);
+  it("the editor down or refusing the token while placing the site: exit 4 or 3, nothing else is called", async () => {
+    studio.inject.set("LOOKUP", [{ status: 0, destroy: true }]);
     expect((await viaEditor(["drafts", "list"])).code).toBe(4);
-    studio.inject.set("PROJECTS", [{ status: 502, json: { error: "bad gateway" } }]);
+    studio.inject.set("LOOKUP", [{ status: 502, json: { error: "studio", status: 502 } }]);
     const down = await viaEditor(["drafts", "list", "--json"]);
     expect(down.code).toBe(4);
-    expect(down.json.error.message).toContain("Studio answered 502");
-    studio.inject.set("PROJECTS", [
-      { status: 200, json: { jsonrpc: "2.0", id: 1, result: { isError: true, content: [] } } },
-    ]);
-    expect((await viaEditor(["drafts", "list"])).code).toBe(1);
+    expect(down.json.error.message).toContain("deco Editor answered 502");
+    studio.inject.set("LOOKUP", [{ status: 401, json: { error: "no", code: "unauthenticated" } }]);
+    const denied = await viaEditor(["drafts", "list", "--json"]);
+    expect(denied.code).toBe(3);
+    expect(denied.json.error.code).toBe("unauthorized");
     expect(content()).toHaveLength(0);
-  });
-
-  it("an API key (DECO_TOKEN) is refused for an Editor v8 site and never sent to the Editor", async () => {
-    editorV8();
-    const r = await deco(["drafts", "list", "--json"], {
-      env: { DECO_EDITOR_URL: studio.editorUrl },
-    });
-    expect(r.code).toBe(3);
-    expect(r.json.error.code).toBe("api_key_unsupported");
-    expect(r.json.error.message).toContain("uses the deco Editor");
-    expect(r.json.error.message).toContain("npx decocms auth login");
-    expect(studio.requests.some((q) => q.path.startsWith("/editor/"))).toBe(false);
-    // Studio-only commands still take it.
-    fixture.write(".deco/schema.gen.json", '{"blocksMajor":8}');
-    expect((await deco(["schema", "push"])).code).toBe(0);
-    expect(studio.requests.at(-1)!.path).toBe(`/api/cms/${SITE}/schema`);
-  });
-
-  it("schema push stays on Studio, with no lookup", async () => {
-    editorV8();
-    fixture.write(".deco/schema.gen.json", '{"blocksMajor":8}');
-    expect((await viaEditor(["schema", "push"])).code).toBe(0);
-    expect(studio.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
-      `PUT /api/cms/${SITE}/schema`,
-    ]);
+    notStudio();
   });
 
   it("a save racing a push answers the deco Editor's content_rpc with a conflict: exit 2", async () => {
-    editorV8();
     studio.release({ home: hero("Home") });
     await studio.save("pdp", {});
     expect((await viaEditor(["pull", "--draft=pdp"])).code).toBe(0);
@@ -1098,7 +1071,6 @@ describe("the backend: Studio, or the deco Editor for a site with Editor v8 on",
   });
 
   it("names the deco Editor in its errors; a failed CDN purge after a publish is a warning", async () => {
-    editorV8();
     studio.release({});
     await studio.save("pdp", { home: hero("New") });
     studio.inject.set("POST /drafts/pdp/publish", [

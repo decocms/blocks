@@ -13,8 +13,9 @@ A v8 site has two things that change on different schedules:
   from the delivery CDN. Studio and the `deco` CLI write drafts. Only `deco publish` (or Studio's
   publish) makes a draft live, and no deploy is needed.
 
-The `deco` CLI is the `bin` of `@decocms/blocks`. It connects the two: it sends the schema to Studio,
-checks content against the code, and moves content between `.deco/blocks` and Studio.
+The `deco` CLI is the `bin` of `@decocms/blocks`. It connects the two: it sends the schema to the deco
+Editor, checks content against the code, and moves content between `.deco/blocks` and the deco Editor
+(`DECO_EDITOR_URL`; the CLI makes no call to Studio, only its login is Studio's).
 
 This skill covers the 8.10+ CLI (content on the CDN). `deco serve` was removed in 8.10.0. See
 [serve-and-studio.md](./references/serve-and-studio.md).
@@ -60,9 +61,9 @@ takes `--json`.
 | 0 | ok | |
 | 1 | failed (check errors, bad file, missing schema, CDN 4xx) | Read the message |
 | 2 | conflict on `deco push` | Pull again, or push with `--ours` / `--theirs` |
-| 3 | auth: no token, or Studio answered 401/403 | Set `DECO_TOKEN`, or `npx decocms auth login` |
-| 4 | network: Studio or CDN unreachable, timed out, or 5xx | Retry later |
-| 5 | busy: Studio answered 429, 503 `unavailable` or 409 `production_moved` | Run the same command again |
+| 3 | auth: no token, or the deco Editor answered 401/403 | Set `DECO_TOKEN`, or `npx decocms auth login` |
+| 4 | network: the deco Editor or CDN unreachable, timed out, or 5xx | Retry later |
+| 5 | busy: the deco Editor answered 429, 503 `unavailable` or 409 `production_moved` | Run the same command again |
 | 64 | usage: unknown command or flag, no `DECO_SITE`, no `.deco/` for a remote command | Fix the command line or config |
 
 ## Get these skills into a site
