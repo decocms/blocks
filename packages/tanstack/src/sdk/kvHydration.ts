@@ -11,7 +11,7 @@
  *   (the bundled `blocks.gen` snapshot is frozen at the last code deploy).
  *
  * - `maybePollRevision(env, ctx)` — on EVERY request, opportunistically (gated
- *   to once per `POLL_INTERVAL_MS`) probe `index:revision` via `ctx.waitUntil`
+ *   to once per poll interval, 30 s by default) probe `index:revision` via `ctx.waitUntil`
  *   so it never blocks the response; reload + swap when it changed.
  *
  * Everything is a no-op unless fast-deploy is enabled (`isFastDeployEnabled`),
@@ -29,8 +29,26 @@ import { DEPLOYMENT_ID_ENV, getDeploymentId, getRevision, setBlocks } from "@dec
 import { setSpanAttribute } from "@decocms/blocks/sdk/observability";
 import { KVBlockSource } from "../cms/kvBlockSource";
 
-/** How often (ms) an isolate re-probes its `index:revision:<id>`. */
-export const POLL_INTERVAL_MS = 10_000;
+/**
+ * Default for how often (ms) an isolate re-probes `index:revision:<id>` and
+ * `cache:data-version`. Both are billed KV reads (`cacheTtl` does not reduce
+ * them), made by every live isolate for as long as it gets traffic: at 10 s
+ * that is 2 x 8,640 gets/day per isolate, the bulk of a storefront's KV reads.
+ * 30 s cuts it to a third; a publish reaches an isolate within one interval.
+ */
+export const POLL_INTERVAL_MS = 30_000;
+
+/** Env var overriding `POLL_INTERVAL_MS` (milliseconds, floor 5000). */
+export const POLL_INTERVAL_ENV = "DECO_KV_POLL_INTERVAL_MS";
+const MIN_POLL_INTERVAL_MS = 5_000;
+
+/** Effective poll interval for this `env`: the override when it is a number
+ *  at or above the floor, else the default. */
+export function getPollIntervalMs(env: Record<string, unknown>): number {
+  const raw = env[POLL_INTERVAL_ENV];
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
+  return Number.isFinite(n) && n >= MIN_POLL_INTERVAL_MS ? n : POLL_INTERVAL_MS;
+}
 
 /**
  * Age (ms) past which a request stops waiting on an in-flight cold-start load
@@ -273,7 +291,7 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
   if (!G.__deco!.kvHydrated) return; // wait until cold-start hydration finished
 
   const now = Date.now();
-  if (now - (G.__deco!.kvLastPolledAt ?? 0) < POLL_INTERVAL_MS) return;
+  if (now - (G.__deco!.kvLastPolledAt ?? 0) < getPollIntervalMs(env)) return;
   G.__deco!.kvLastPolledAt = now;
 
   const kv = getKV(env);
@@ -345,7 +363,7 @@ export async function getDataCacheVersion(env: Env, ctx?: ExecutionContextLike):
     return d.dataVersion;
   }
   const current = d.dataVersion;
-  if (Date.now() - (d.dataVersionAt ?? 0) >= POLL_INTERVAL_MS) {
+  if (Date.now() - (d.dataVersionAt ?? 0) >= getPollIntervalMs(env)) {
     d.dataVersionAt = Date.now();
     // Background refresh: requests keep the current value meanwhile.
     const swap = read(current).then((v) => {

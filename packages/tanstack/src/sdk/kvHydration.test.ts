@@ -1,4 +1,3 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   computeRevision,
   getRevision,
@@ -8,13 +7,17 @@ import {
   setBlocks,
   snapshotKey,
 } from "@decocms/blocks/cms";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetKvHydrationStateForTests,
   ensureBlocksHydrated,
+  getDataCacheVersion,
   getDeploymentId,
+  getPollIntervalMs,
   HYDRATION_STALE_MS,
   isFastDeployEnabled,
   maybePollRevision,
+  POLL_INTERVAL_MS,
 } from "./kvHydration";
 
 const BUNDLED = { Site: { name: "bundled" } };
@@ -80,7 +83,9 @@ describe("isFastDeployEnabled", () => {
   });
 
   it("is false when a non-KV value is named DECO_KV", () => {
-    expect(isFastDeployEnabled({ DECO_KV: "some-secret-string", DECO_FAST_DEPLOY: "1" })).toBe(false);
+    expect(isFastDeployEnabled({ DECO_KV: "some-secret-string", DECO_FAST_DEPLOY: "1" })).toBe(
+      false,
+    );
   });
 
   it("is false when bound but DECO_FAST_DEPLOY is not set (explicit opt-in required)", () => {
@@ -361,6 +366,54 @@ describe("maybePollRevision", () => {
 
     // Exactly one extra getRevision() beyond the hydrate calls.
     expect(getCalls()).toBe(callsAfterHydrate + 1);
+  });
+});
+
+describe("poll interval (KV reads per isolate)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("defaults to 30 s and honors DECO_KV_POLL_INTERVAL_MS, with a 5 s floor", () => {
+    expect(POLL_INTERVAL_MS).toBe(30_000);
+    expect(getPollIntervalMs({})).toBe(30_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "60000" })).toBe(60_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: 15_000 })).toBe(15_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "100" })).toBe(30_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "abc" })).toBe(30_000);
+  });
+
+  it("probes the revision once per interval across many requests", async () => {
+    vi.useFakeTimers();
+    const { env, getCalls } = snapshotEnv({ Site: { name: "x" } });
+    await ensureBlocksHydrated(env);
+    const base = getCalls();
+    for (let t = 0; t < 29; t++) {
+      maybePollRevision(env);
+      vi.advanceTimersByTime(1_000);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCalls()).toBe(base + 1); // 29 s of requests: a single probe
+    vi.advanceTimersByTime(2_000);
+    maybePollRevision(env);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCalls()).toBe(base + 2);
+  });
+
+  it("refreshes cache:data-version once per interval, and the env override applies", async () => {
+    vi.useFakeTimers();
+    const { env, getCalls } = snapshotEnv(
+      { Site: { name: "x" } },
+      { DECO_KV_POLL_INTERVAL_MS: "60000" },
+    );
+    await getDataCacheVersion(env); // first read, awaited
+    const base = getCalls();
+    vi.advanceTimersByTime(45_000); // past the default, inside the override
+    await getDataCacheVersion(env);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCalls()).toBe(base);
+    vi.advanceTimersByTime(20_000);
+    await getDataCacheVersion(env);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCalls()).toBe(base + 1);
   });
 });
 

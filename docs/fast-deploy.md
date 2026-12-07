@@ -24,7 +24,7 @@ its still-present snapshot for free.
 ```
 COLD START (per isolate)   first req → await KV decofile:<own id> → setBlocks()
                            (no id resolvable / key missing → bundled snapshot)
-EVERY REQUEST              throttled (10s) ctx.waitUntil poll of index:revision:<id>
+EVERY REQUEST              throttled (30s default; DECO_KV_POLL_INTERVAL_MS) ctx.waitUntil poll of index:revision:<id>
                            → reload + setBlocks() when it changed
 RESOLUTION                 loadBlocks() — in-memory, synchronous (unchanged)
 PUBLISH (POST /.decofile)  merge delta → setBlocks() → write decofile:<own id> →
