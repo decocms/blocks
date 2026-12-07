@@ -38,16 +38,31 @@ import { KVBlockSource } from "../cms/kvBlockSource";
  */
 export const POLL_INTERVAL_MS = 30_000;
 
-/** Env var overriding `POLL_INTERVAL_MS` (milliseconds, floor 5000). */
+/** Env var overriding `POLL_INTERVAL_MS` (milliseconds, between 5000 and 300000). */
 export const POLL_INTERVAL_ENV = "DECO_KV_POLL_INTERVAL_MS";
 const MIN_POLL_INTERVAL_MS = 5_000;
+/** Ceiling: a typo such as 3000000 would otherwise leave a warm isolate blind
+ *  to publishes and data-version purges for the rest of its life, silently. */
+export const MAX_POLL_INTERVAL_MS = 300_000;
+let pollIntervalWarned = false;
 
 /** Effective poll interval for this `env`: the override when it is a number
- *  at or above the floor, else the default. */
+ *  at or above the floor (clamped to the ceiling, with a one-time warning),
+ *  else the default. */
 export function getPollIntervalMs(env: Record<string, unknown>): number {
   const raw = env[POLL_INTERVAL_ENV];
   const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
-  return Number.isFinite(n) && n >= MIN_POLL_INTERVAL_MS ? n : POLL_INTERVAL_MS;
+  if (!Number.isFinite(n) || n < MIN_POLL_INTERVAL_MS) return POLL_INTERVAL_MS;
+  if (n > MAX_POLL_INTERVAL_MS) {
+    if (!pollIntervalWarned) {
+      pollIntervalWarned = true;
+      console.warn(
+        `[CMS/KV] ${POLL_INTERVAL_ENV}=${String(raw)} is above ${MAX_POLL_INTERVAL_MS}ms; using ${MAX_POLL_INTERVAL_MS}ms`,
+      );
+    }
+    return MAX_POLL_INTERVAL_MS;
+  }
+  return n;
 }
 
 /**

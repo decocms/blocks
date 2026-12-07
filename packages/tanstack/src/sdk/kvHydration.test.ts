@@ -379,6 +379,9 @@ describe("poll interval (KV reads per isolate)", () => {
     expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: 15_000 })).toBe(15_000);
     expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "100" })).toBe(30_000);
     expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "abc" })).toBe(30_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "300000" })).toBe(300_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "3000000" })).toBe(300_000);
+    expect(getPollIntervalMs({ DECO_KV_POLL_INTERVAL_MS: "1e9" })).toBe(300_000);
   });
 
   it("probes the revision once per interval across many requests", async () => {
