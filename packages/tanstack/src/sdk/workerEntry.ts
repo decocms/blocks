@@ -670,6 +670,21 @@ export interface DecoWorkerEntryOptions {
     | "serverfn-segment"
     | "match-profile"
     | ((profile: CacheProfileName) => string | null);
+
+  /**
+   * Whether a cacheable GET (a page, or a `/_serverFn` GET) may be answered from
+   * a copy past its profile's `fresh` window. Return `false` for data whose age
+   * matters more than its latency (e.g. prices and stock read by the browser):
+   * the Worker then never answers it STALE-HIT nor STALE-ERROR, stores it for
+   * `fresh` only, and its browser `Cache-Control` drops `stale-while-revalidate`
+   * and `stale-if-error`. `fresh` itself, the cache key and `CDN-Cache-Control`
+   * (which carries no stale directive) are unchanged.
+   *
+   * Called with the request URL, before the cache lookup.
+   *
+   * @default () => true
+   */
+  serveStale?: (url: URL) => boolean;
   /**
    * Auto-instrumentation via `instrumentWorker` is enabled by default. The
    * framework wraps the returned handler so that, when OTel env vars
@@ -929,6 +944,15 @@ export const DEFAULT_SECURITY_HEADERS: Record<string, string> = {
   "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
   "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
 };
+
+/** `Cache-Control` without `stale-while-revalidate` / `stale-if-error` (see `serveStale`). */
+export function withoutStaleDirectives(cacheControl: string): string {
+  return cacheControl
+    .split(",")
+    .map((d) => d.trim())
+    .filter((d) => d && !/^stale-(while-revalidate|if-error)\s*=/i.test(d))
+    .join(", ");
+}
 
 /**
  * Origins allowed to embed the storefront in an iframe. These are the deco
@@ -1408,6 +1432,7 @@ export function createDecoWorkerEntry(
     safeCookies: safeCookiesOpt = DEFAULT_SAFE_COOKIES,
     staticPaths: staticPathsOpt = DEFAULT_STATIC_PATHS,
     cdnCacheControl: cdnCacheControlOpt = "serverfn-segment",
+    serveStale: serveStaleOpt,
     observability: observabilityOpt,
     edgeCacheTelemetry: edgeCacheTelemetryOpt = true,
     outboundUserAgent: outboundUserAgentOpt,
@@ -3433,7 +3458,12 @@ export function createDecoWorkerEntry(
     const cache = responseCache(request, env);
 
     const profile = getProfile(url);
-    const edgeConfig = edgeCacheConfig(profile);
+    // No stale answer for this request (`serveStale`): the windows past `fresh`
+    // are closed, here and in the browser header below.
+    const staleAllowed = serveStaleOpt ? serveStaleOpt(url) !== false : true;
+    const edgeConfig = staleAllowed
+      ? edgeCacheConfig(profile)
+      : { ...edgeCacheConfig(profile), swr: 0, sie: 0 };
     // A GET server fn (SPA navigation data) is keyed and profiled as its page.
     stampEdgeCacheKey(request, env, "html", profile, cacheKey.url, segment);
 
@@ -3452,6 +3482,10 @@ export function createDecoWorkerEntry(
       const out = new Response(resp.body, resp);
       const hdrs = cacheHeadersUntilDateBoundary(profile, contentAt);
       for (const [k, v] of Object.entries(hdrs)) out.headers.set(k, v);
+      if (!staleAllowed) {
+        const cc = out.headers.get("Cache-Control");
+        if (cc) out.headers.set("Cache-Control", withoutStaleDirectives(cc));
+      }
 
       // CDN-Cache-Control: controls Cloudflare's automatic CDN layer
       // (separate from Cache API which the worker manages directly).
