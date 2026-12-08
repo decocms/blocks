@@ -104,7 +104,8 @@ refreshed in the background). To drop them once, set `DECO_DATA_CACHE_PURGE` to
 a new value (any string, e.g. the date). To purge without a deploy, write a new
 value to the `cache:data-version` key in the site's `DECO_KV` namespace (the
 control-plane does this through the Cloudflare API). Isolates pick it up within
-one 10s poll plus KV propagation (up to ~60s); the old keys are orphaned and
+one poll interval (30s by default, `DECO_KV_POLL_INTERVAL_MS`) plus KV
+propagation (up to ~60s); the old keys are orphaned and
 expire by TTL. A read slower than 1s keeps the last known version. The option
 `dataCacheOnDeployEnv` on `createDecoWorkerEntry` renames the variable, or
 disables it with `false`.
