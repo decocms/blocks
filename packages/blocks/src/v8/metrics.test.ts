@@ -383,7 +383,7 @@ describe("deco.page and request paths", () => {
 });
 
 describe("the ./metrics subpath", () => {
-  it("is its own subpath, in the house shape, exporting only recordServerRequest; /fetch doesn't hold it", async () => {
+  it("is its own subpath, in the house shape, exporting the binding's recorders; /fetch doesn't hold it", async () => {
     const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8"));
     expect(pkg.exports["./metrics"]).toEqual({
       types: "./dist/v8/metrics.d.ts",
@@ -395,6 +395,8 @@ describe("the ./metrics subpath", () => {
       "normalizePath",
       "configureRequestPaths",
       "recordServerRequest",
+      "recordGauge",
+      "recordDuration",
     ]);
     expect(Object.keys(await import("./fetch.ts"))).toEqual([
       "createInstrumentedFetch",

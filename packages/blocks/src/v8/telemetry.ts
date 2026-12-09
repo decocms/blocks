@@ -102,6 +102,17 @@ interface Histogram {
   buckets: number[];
 }
 
+interface Gauge {
+  name: string;
+  unit: string;
+  attributes: Attributes;
+  value: number;
+  time: number;
+}
+
+/** Gauge series (name × attributes) kept per batch; a gauge past it is dropped. */
+const MAX_GAUGES = 200;
+
 interface LogRecord {
   time: number;
   severity: "ERROR" | "WARN" | "INFO";
@@ -156,6 +167,7 @@ export class TelemetryPipeline {
   #settings: Required<Telemetry> = { ...TELEMETRY_DEFAULTS };
   #release: string | undefined;
   #histograms = new Map<string, Histogram>();
+  #gauges = new Map<string, Gauge>();
   #logs: LogRecord[] = [];
   #events: LogRecord[] = [];
   #drains = new Set<() => void>();
@@ -221,6 +233,20 @@ export class TelemetryPipeline {
     histogram.max = Math.max(histogram.max, seconds);
     const bucket = BOUNDS.findIndex((bound) => seconds <= bound);
     histogram.buckets[bucket === -1 ? BOUNDS.length : bucket]++;
+    this.#schedule();
+  }
+
+  /**
+   * One gauge reading (8.28): the batch keeps the last value per name and
+   * label set (at most 200 series) and sends it as an OTLP gauge point. For
+   * process-level readings a binding takes on its own schedule (the Node
+   * runtime's event loop and heap), never per request.
+   */
+  gauge(name: string, attributes: Attributes, value: number, unit = "1"): void {
+    if (!this.measuring() || !Number.isFinite(value)) return;
+    const key = `${name}\u0000${JSON.stringify(attributes)}`;
+    if (!this.#gauges.has(key) && this.#gauges.size >= MAX_GAUGES) return;
+    this.#gauges.set(key, { name, unit, attributes, value, time: Date.now() });
     this.#schedule();
   }
 
@@ -352,7 +378,9 @@ export class TelemetryPipeline {
     const histograms = [...this.#histograms.values()];
     const logs = [...this.#logs, ...this.#events];
     const spans = this.#spans;
+    const gauges = [...this.#gauges.values()];
     this.#histograms = new Map();
+    this.#gauges = new Map();
     this.#logs = [];
     this.#events = [];
     this.#spans = [];
@@ -360,9 +388,11 @@ export class TelemetryPipeline {
     const resource = { attributes: encode(this.#resource()) };
     const scope = { name: "@decocms/blocks" };
     const sends: Promise<void>[] = [];
-    if (histograms.length > 0) {
+    if (histograms.length > 0 || gauges.length > 0) {
       const byName = new Map<string, Histogram[]>();
       for (const h of histograms) byName.set(h.name, [...(byName.get(h.name) ?? []), h]);
+      const gaugesByName = new Map<string, Gauge[]>();
+      for (const g of gauges) gaugesByName.set(g.name, [...(gaugesByName.get(g.name) ?? []), g]);
       sends.push(
         this.#send(
           "metrics",
@@ -373,24 +403,37 @@ export class TelemetryPipeline {
                 scopeMetrics: [
                   {
                     scope,
-                    metrics: [...byName].map(([name, points]) => ({
-                      name,
-                      unit: "s",
-                      histogram: {
-                        aggregationTemporality: 1, // DELTA
-                        dataPoints: points.map((h) => ({
-                          attributes: encode(h.attributes),
-                          startTimeUnixNano: nanos(start),
-                          timeUnixNano: nanos(now),
-                          count: String(h.count),
-                          sum: h.sum,
-                          min: h.min,
-                          max: h.max,
-                          bucketCounts: h.buckets.map(String),
-                          explicitBounds: BOUNDS,
-                        })),
-                      },
-                    })),
+                    metrics: [
+                      ...[...byName].map(([name, points]) => ({
+                        name,
+                        unit: "s",
+                        histogram: {
+                          aggregationTemporality: 1, // DELTA
+                          dataPoints: points.map((h) => ({
+                            attributes: encode(h.attributes),
+                            startTimeUnixNano: nanos(start),
+                            timeUnixNano: nanos(now),
+                            count: String(h.count),
+                            sum: h.sum,
+                            min: h.min,
+                            max: h.max,
+                            bucketCounts: h.buckets.map(String),
+                            explicitBounds: BOUNDS,
+                          })),
+                        },
+                      })),
+                      ...[...gaugesByName].map(([name, points]) => ({
+                        name,
+                        unit: points[0]?.unit ?? "1",
+                        gauge: {
+                          dataPoints: points.map((g) => ({
+                            attributes: encode(g.attributes),
+                            timeUnixNano: nanos(g.time),
+                            asDouble: g.value,
+                          })),
+                        },
+                      })),
+                    ],
                   },
                 ],
               },

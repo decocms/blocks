@@ -124,11 +124,16 @@ describe("module graphs", () => {
       "--external:@opentelemetry/api",
       "--external:next",
       "--external:next/*",
+      // The Node-only runtime readings: loaded behind Next's inlined NEXT_RUNTIME check (below).
+      "--external:./runtime.ts",
     ]);
     expect(inputs.filter((i) => /node_modules\/(react|react-dom)\//.test(i))).toEqual([]);
     expect(inputs.some((i) => /v8\/(cms|resolver|content)\.ts$/.test(i))).toBe(false);
     expect(output).not.toMatch(/["'`]node:|next\/server|next\/headers/);
     expect(output).toMatch(/import\(\s*"@opentelemetry\/api"\s*\)/);
+    expect(output).toMatch(
+      /process\.env\.NEXT_RUNTIME === "nodejs"\) \{\s*void import\("\.\/runtime\.ts"\)/,
+    );
   });
 
   it("the root components never load next/headers", () => {
