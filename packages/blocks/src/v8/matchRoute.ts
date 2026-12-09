@@ -14,6 +14,7 @@
  * lookup never throws. No regex, no sorting.
  */
 
+import { pageMatched } from "./pageHook.ts";
 import type { TrieNode } from "./routeTrie.ts";
 import {
   buildTrie,
@@ -61,6 +62,7 @@ export function matchRoute<T extends Route>(
   );
   const found = lookup(trie, target.segments);
   if (found === null) return { kind: "not-found" };
+  pageMatched(found.value.name);
   return { kind: "match", entry: found.value as T, params: found.params };
 }
 

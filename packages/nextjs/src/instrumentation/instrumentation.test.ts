@@ -6,6 +6,7 @@
  * in the render, status and route copied onto the span before it ends.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { matchRoute } from "@decocms/blocks";
 import * as api from "@opentelemetry/api";
 import { BaseServerSpan } from "next/dist/server/lib/trace/constants.js";
 import { BubbledError, getTracer, SpanKind } from "next/dist/server/lib/trace/tracer.js";
@@ -21,16 +22,21 @@ interface Point {
   seconds: number;
 }
 let points: Point[];
+let events: Record<string, unknown>[];
 
 // Next's server puts AsyncLocalStorage on globalThis (node-environment-baseline.js), as the Edge runtime does.
 (globalThis as Record<string, unknown>).AsyncLocalStorage ??= AsyncLocalStorage;
 
 beforeEach(() => {
   points = [];
+  events = [];
   (globalThis as Record<symbol, unknown>)[SINK] = {
     measuring: () => true,
     histogram: (name: string, labels: Record<string, unknown>, seconds: number) =>
       points.push({ name, labels, seconds }),
+    event: (name: string, attributes: Record<string, unknown>) =>
+      events.push({ "event.name": name, ...attributes }),
+    onDrain: () => () => {},
   };
 });
 afterEach(() => {
@@ -54,12 +60,22 @@ interface Served {
   headers?: Record<string, string>;
   throws?: boolean;
   rsc?: boolean;
+  /** CMS pages the render matches with `matchRoute`, in order. */
+  pages?: string[];
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 /** One request through Next's tracer, as `BaseServer.handleRequest` serves it. */
-function serve({ method = "GET", route, status = 200, headers = {}, throws, rsc = false }: Served) {
+function serve({
+  method = "GET",
+  route,
+  status = 200,
+  headers = {},
+  throws,
+  rsc = false,
+  pages = [],
+}: Served) {
   const tracer = getTracer();
   return tracer.withPropagatedContext(headers, () =>
     tracer.trace(
@@ -76,7 +92,11 @@ function serve({ method = "GET", route, status = 200, headers = {}, throws, rsc 
           // the route template on the root's attributes (from the request's own context).
           await tracer.trace("NextNodeServer.findPageComponents", async () => tick());
           if (route) tracer.setRootSpanAttribute("next.route", route);
-          await tracer.trace("AppRender.getBodyResult", async () => tick());
+          await tracer.trace("AppRender.getBodyResult", async () => {
+            await tick();
+            for (const name of pages)
+              matchRoute("/somewhere", { routes: [{ name, path: "/somewhere" }] });
+          });
           if (throws) throw new Error("render failed");
         })().finally(() => {
           if (!span) return;
@@ -110,6 +130,7 @@ describe("register()", () => {
     expect(points[0]!.name).toBe("http.server.request.duration");
     expect(points[0]!.labels).toEqual({
       "http.route": "/[slug]/p",
+      "deco.page": "route:/[slug]/p",
       "http.request.method": "GET",
       status_class: "2xx",
       cache: "BYPASS",
@@ -169,6 +190,32 @@ describe("register()", () => {
   it("concurrent requests keep their own routes", async () => {
     await Promise.all([serve({ route: "/a" }), serve({ route: "/b" }), serve({ route: "/c" })]);
     expect(points.map((p) => p.labels["http.route"]).sort()).toEqual(["/a", "/b", "/c"]);
+  });
+
+  it("deco.page is the first CMS page the render matched; concurrent requests keep their own", async () => {
+    await Promise.all([
+      serve({ route: "/[...path]", pages: ["pages-plp", "pages-other"] }),
+      serve({ route: "/[slug]/p", pages: ["pages-pdp"] }),
+      serve({ route: "/api/x" }),
+    ]);
+    expect(points.map((p) => [p.labels["http.route"], p.labels["deco.page"]]).sort()).toEqual([
+      ["/[...path]", "pages-plp"],
+      ["/[slug]/p", "pages-pdp"],
+      ["/api/x", "route:/api/x"],
+    ]);
+  });
+
+  it("the request's path (Next's http.target) reaches the tail event normalized, never a label", async () => {
+    await serve({ route: "/[slug]/p", status: 500, pages: ["pages-pdp"] });
+    expect(JSON.stringify(points)).not.toContain("somewhere");
+    expect(events).toEqual([
+      expect.objectContaining({
+        "event.name": "deco.request.tail",
+        "url.path": "/somewhere",
+        "deco.page": "pages-pdp",
+        "deco.tail.reason": "5xx",
+      }),
+    ]);
   });
 
   it("every other span is non-recording and shares one context", () => {
@@ -258,6 +305,7 @@ describe("serverRequestSpanProcessor()", () => {
         name: "http.server.request.duration",
         labels: {
           "http.route": "/[slug]/p",
+          "deco.page": "route:/[slug]/p",
           "http.request.method": "GET",
           status_class: "2xx",
           cache: "BYPASS",
@@ -268,6 +316,7 @@ describe("serverRequestSpanProcessor()", () => {
         name: "http.server.request.duration",
         labels: {
           "http.route": "unmatched",
+          "deco.page": "route:unmatched",
           "http.request.method": "POST",
           status_class: "5xx",
           cache: "BYPASS",
