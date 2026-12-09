@@ -9,7 +9,9 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetForTests } from "./cms";
-import { recordServerRequest } from "./metrics";
+import { flushTelemetry } from "./errorReporting";
+import { matchRoute } from "./matchRoute";
+import { configureRequestPaths, onPageMatched, recordServerRequest } from "./metrics";
 import { resolveDestination, setCurrentTelemetry, TelemetryPipeline } from "./telemetry";
 
 const ENDPOINT = "https://otel.example.com";
@@ -41,6 +43,8 @@ beforeEach(() => {
   setCurrentTelemetry(pipeline);
 });
 afterEach(() => {
+  configureRequestPaths();
+  onPageMatched(undefined);
   setCurrentTelemetry(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -77,6 +81,7 @@ describe("recordServerRequest", () => {
     expect(points).toHaveLength(1);
     expect(points[0].labels).toEqual({
       "http.route": "/:slug/p",
+      "deco.page": "route:/:slug/p",
       "http.request.method": "GET",
       status_class: "2xx",
       cache: "HIT",
@@ -129,17 +134,25 @@ describe("recordServerRequest", () => {
     expect(points.map((p: any) => p.labels)).toEqual([
       {
         "http.route": "unmatched",
+        "deco.page": "route:unmatched",
         "http.request.method": "_OTHER",
         status_class: "4xx",
         cache: "BYPASS",
       },
       {
         "http.route": "unmatched",
+        "deco.page": "route:unmatched",
         "http.request.method": "POST",
         status_class: "5xx",
         cache: "DRAFT",
       },
-      { "http.route": "/a", "http.request.method": "GET", status_class: "3xx", cache: "BYPASS" },
+      {
+        "http.route": "/a",
+        "deco.page": "route:/a",
+        "http.request.method": "GET",
+        status_class: "3xx",
+        cache: "BYPASS",
+      },
     ]);
   });
 
@@ -247,6 +260,128 @@ describe("telemetry off", () => {
   });
 });
 
+/** The INFO events (`event.name`) in what was sent, attributes flattened. */
+async function sentEvents(flush = () => pipeline.flush()) {
+  await flush();
+  return bodies
+    .filter((b) => b.resourceLogs)
+    .flatMap((b) => b.resourceLogs[0].scopeLogs[0].logRecords)
+    .filter((r: any) => r.severityText === "INFO")
+    .map((r: any) =>
+      Object.fromEntries(
+        r.attributes.map((a: any) => [
+          a.key,
+          a.value.stringValue ??
+            Number(a.value.intValue ?? a.value.doubleValue) ??
+            a.value.boolValue,
+        ]),
+      ),
+    );
+}
+
+const pdp = (i: number, extra: Partial<Parameters<typeof recordServerRequest>[0]> = {}) =>
+  recordServerRequest({
+    route: "/[slug]/p",
+    page: "pages-pdp",
+    path: `/produto-${i}-sabonete/p?skuId=${i}&utm_source=x`,
+    method: "GET",
+    status: 200,
+    cache: "MISS",
+    seconds: 0.05,
+    ...extra,
+  });
+
+describe("deco.page and request paths", () => {
+  it("deco.page is the CMS page when one rendered, else route:<template>", async () => {
+    await pdp(1);
+    await recordServerRequest({
+      route: "/api/cart",
+      method: "POST",
+      status: 200,
+      cache: "BYPASS",
+      seconds: 0.01,
+    });
+    const { points } = await sentPoints();
+    expect(points.map((p: any) => p.labels["deco.page"])).toEqual(["pages-pdp", "route:/api/cart"]);
+    expect(points.map((p: any) => p.labels["http.route"])).toEqual(["/[slug]/p", "/api/cart"]);
+  });
+
+  it("10k distinct product URLs stay one series; the top-paths table holds at most K + 1 rows", async () => {
+    for (let i = 0; i < 10_000; i++) await pdp(i);
+    const { points } = await sentPoints();
+    expect(points).toHaveLength(1);
+    expect(points[0].count).toBe("10000");
+    const [top] = await sentEvents(flushTelemetry);
+    expect(top["event.name"]).toBe("deco.paths.top");
+    const rows = JSON.parse(top["deco.paths"]);
+    expect(rows.length).toBeLessThanOrEqual(51);
+    expect(top["deco.paths.k"]).toBe(50);
+    // [path, template, page, count, over, sumMs, p95Ms, 5xx, hits]; no query ever.
+    expect(rows.every((r: any[]) => !String(r[0]).includes("?"))).toBe(true);
+    expect(rows.at(-1)[0]).toBe("other");
+    expect(rows.reduce((n: number, r: any[]) => n + r[3] - r[4], 0)).toBe(10_000);
+  });
+
+  it("caps distinct page names per isolate", async () => {
+    for (let i = 0; i < 300; i++) await pdp(i, { page: `page-${i}` });
+    const { points } = await sentPoints();
+    expect(points.length).toBeLessThanOrEqual(201);
+    expect(points.some((p: any) => p.labels["deco.page"] === "page:_other")).toBe(true);
+  });
+
+  it("sends the table once its window (60 s) has passed, as one event, then starts over", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    await pdp(1);
+    await pdp(2);
+    expect(await sentEvents()).toEqual([]);
+    now.mockReturnValue(1_061_000);
+    await pdp(3);
+    const events = await sentEvents();
+    expect(events).toHaveLength(1);
+    const rows = JSON.parse(events[0]["deco.paths"]);
+    expect(rows.map((r: any[]) => r[0]).sort()).toEqual([
+      "/produto-1-sabonete/p",
+      "/produto-2-sabonete/p",
+      "/produto-3-sabonete/p",
+    ]);
+    expect(rows[0].slice(1, 3)).toEqual(["/[slug]/p", "pages-pdp"]);
+    expect(events[0]["deco.paths.window_ms"]).toBe(61_000);
+  });
+
+  it("a 5xx becomes a deco.request.tail event with the normalized path, rate-limited", async () => {
+    configureRequestPaths({ tailPerMinute: 2 });
+    for (let i = 0; i < 5; i++) await pdp(i, { status: 503 });
+    const tails = (await sentEvents()).filter((e) => e["event.name"] === "deco.request.tail");
+    expect(tails).toHaveLength(2);
+    expect(tails[0]).toMatchObject({
+      "deco.tail.reason": "5xx",
+      "url.path": "/produto-0-sabonete/p",
+      "http.route": "/[slug]/p",
+      "deco.page": "pages-pdp",
+      "http.response.status_code": 503,
+    });
+  });
+
+  it("no path, no table and no tail", async () => {
+    await recordServerRequest({
+      route: "/",
+      method: "GET",
+      status: 500,
+      cache: "MISS",
+      seconds: 1,
+    });
+    expect(await sentEvents(flushTelemetry)).toEqual([]);
+  });
+
+  it("matchRoute tells the registered listener the page it matched", () => {
+    const seen: string[] = [];
+    onPageMatched((page) => seen.push(page));
+    matchRoute("/x/p", { routes: [{ name: "pages-pdp", path: "/:slug/p" }] });
+    matchRoute("/nope", { routes: [{ name: "pages-pdp", path: "/:slug/p" }] });
+    expect(seen).toEqual(["pages-pdp"]);
+  });
+});
+
 describe("the ./metrics subpath", () => {
   it("is its own subpath, in the house shape, exporting only recordServerRequest; /fetch doesn't hold it", async () => {
     const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8"));
@@ -255,7 +390,12 @@ describe("the ./metrics subpath", () => {
       source: "./src/v8/metrics.ts",
       default: "./dist/v8/metrics.js",
     });
-    expect(Object.keys(await import("./metrics.ts"))).toEqual(["recordServerRequest"]);
+    expect(Object.keys(await import("./metrics.ts"))).toEqual([
+      "onPageMatched",
+      "normalizePath",
+      "configureRequestPaths",
+      "recordServerRequest",
+    ]);
     expect(Object.keys(await import("./fetch.ts"))).toEqual([
       "createInstrumentedFetch",
       "reportUpstreamError",

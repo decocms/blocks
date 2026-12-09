@@ -992,6 +992,7 @@ describe("http.server.request.duration", () => {
     expect(labels(points)).toEqual([
       {
         "http.route": "/:slug/p",
+        "deco.page": "Product",
         "http.request.method": "GET",
         status_class: "2xx",
         cache: "MISS",
@@ -999,6 +1000,7 @@ describe("http.server.request.duration", () => {
       },
       {
         "http.route": "/:slug/p",
+        "deco.page": "Product",
         "http.request.method": "GET",
         status_class: "2xx",
         cache: "MISS",
@@ -1006,6 +1008,7 @@ describe("http.server.request.duration", () => {
       },
       {
         "http.route": "/:slug/p",
+        "deco.page": "Product",
         "http.request.method": "GET",
         status_class: "2xx",
         cache: "MISS",
@@ -1013,6 +1016,7 @@ describe("http.server.request.duration", () => {
       },
       {
         "http.route": "/",
+        "deco.page": "Home",
         "http.request.method": "GET",
         status_class: "2xx",
         cache: "MISS",
@@ -1049,6 +1053,7 @@ describe("http.server.request.duration", () => {
     expect(labels(points)).toEqual([
       {
         "http.route": "unmatched",
+        "deco.page": "route:unmatched",
         "http.request.method": "GET",
         status_class: "4xx",
         cache: "MISS",
@@ -1113,6 +1118,7 @@ describe("http.server.request.duration", () => {
     expect(labels(points)).toEqual([
       {
         "http.route": "/",
+        "deco.page": "Home",
         "http.request.method": "GET",
         status_class: "5xx",
         cache: "BYPASS",

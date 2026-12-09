@@ -8,7 +8,7 @@ const SENSITIVE =
   /\b(authorization|cookie|set-cookie|x-api-key|api[-_]?key|app[-_]?key|app[-_]?token|token|secret|password)(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi;
 
 /** Removes URL details and credential values before exception text leaves its runtime. */
-export function scrubText(text: string): string {
+export function scrubText(text: string, max = 1_000): string {
   return text
     .replace(URL_CREDENTIALS, "$1")
     .replace(URL_DETAILS, (_url, path: string, separator: string, details: string) => {
@@ -18,5 +18,5 @@ export function scrubText(text: string): string {
     })
     .replace(CREDENTIAL, "$1 [redacted]")
     .replace(SENSITIVE, "$1$2[redacted]")
-    .slice(0, 1_000);
+    .slice(0, max);
 }

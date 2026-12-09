@@ -29,6 +29,10 @@ const HOSTED_TELEMETRY_ENDPOINT = "https://otel.decocms.com";
 const SINK = Symbol.for("decocms.blocks.telemetry");
 const FLUSH_MS = 10_000;
 const MAX_LOGS = 200;
+/** Info events (`event()`) kept per batch, apart from the error logs. */
+const MAX_EVENTS = 100;
+/** An event's string attributes may be longer than a log's (a top-paths table). */
+const MAX_EVENT_STRING = 16_000;
 const MAX_SPANS = 1_000;
 const RETRY_STATUSES = new Set([429, 502, 503, 504]);
 /** OpenTelemetry's recommended `http.*.request.duration` buckets, in seconds. */
@@ -100,7 +104,7 @@ interface Histogram {
 
 interface LogRecord {
   time: number;
-  severity: "ERROR" | "WARN";
+  severity: "ERROR" | "WARN" | "INFO";
   message: string;
   attributes: Attributes;
 }
@@ -153,6 +157,8 @@ export class TelemetryPipeline {
   #release: string | undefined;
   #histograms = new Map<string, Histogram>();
   #logs: LogRecord[] = [];
+  #events: LogRecord[] = [];
+  #drains = new Set<() => void>();
   #spans: (SpanInput & { spanId: string })[] = [];
   #windowStart = Date.now();
   #scheduled = false;
@@ -244,6 +250,34 @@ export class TelemetryPipeline {
     this.#schedule();
   }
 
+  /**
+   * An info event (an OTLP log record, severity INFO, `event.name` set),
+   * kept whenever metrics are (`measuring()`), not sampled like errors: the
+   * caller bounds how many it sends. String attributes may be up to 16 kB
+   * (still scrubbed).
+   */
+  event(name: string, attributes: Attributes): void {
+    if (!this.measuring() || this.#events.length >= MAX_EVENTS) return;
+    this.#events.push({
+      time: Date.now(),
+      severity: "INFO",
+      message: name,
+      attributes: { "event.name": name, ...attributes },
+    });
+    this.#schedule();
+  }
+
+  /**
+   * Runs `drain` at the start of every explicit flush (`flushTelemetry`,
+   * before a serverless host freezes), so a caller holding aggregated
+   * state (the top-paths sketch) can hand it over first. Returns the
+   * unregister function.
+   */
+  onDrain(drain: () => void): () => void {
+    this.#drains.add(drain);
+    return () => this.#drains.delete(drain);
+  }
+
   /** Whether to trace one request (or one upstream call), at the trace sample rate. */
   sampleTrace(): boolean {
     return this.#settings.enabled && Math.random() < this.#settings.traceSampleRate;
@@ -303,14 +337,24 @@ export class TelemetryPipeline {
     // Explicit serverless drains also wait for batches already detached by a
     // background flush. Ordinary scheduled batches remain independent.
     const pending = options.waitForPending ? [...this.#sending] : [];
+    if (options.waitForPending) {
+      for (const drain of this.#drains) {
+        try {
+          drain();
+        } catch {
+          // A drain never stops the flush.
+        }
+      }
+    }
     const now = Date.now();
     const start = this.#windowStart;
     this.#windowStart = now;
     const histograms = [...this.#histograms.values()];
-    const logs = this.#logs;
+    const logs = [...this.#logs, ...this.#events];
     const spans = this.#spans;
     this.#histograms = new Map();
     this.#logs = [];
+    this.#events = [];
     this.#spans = [];
     const encode = encodeAttributes;
     const resource = { attributes: encode(this.#resource()) };
@@ -369,10 +413,13 @@ export class TelemetryPipeline {
                     scope,
                     logRecords: logs.map((log) => ({
                       timeUnixNano: nanos(log.time),
-                      severityNumber: log.severity === "ERROR" ? 17 : 13,
+                      severityNumber: SEVERITY[log.severity],
                       severityText: log.severity,
                       body: { stringValue: scrubText(log.message) },
-                      attributes: encode(log.attributes),
+                      attributes: encode(
+                        log.attributes,
+                        log.severity === "INFO" ? MAX_EVENT_STRING : undefined,
+                      ),
                     })),
                   },
                 ],
@@ -523,14 +570,16 @@ function randomHex(bytes: number): string {
   return Array.from(values, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function encodeAttributes(attributes: Attributes) {
+const SEVERITY = { ERROR: 17, WARN: 13, INFO: 9 } as const;
+
+function encodeAttributes(attributes: Attributes, maxString?: number) {
   return Object.entries(attributes)
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => ({
       key,
       value:
         typeof value === "string"
-          ? { stringValue: scrubText(value) }
+          ? { stringValue: scrubText(value, maxString) }
           : typeof value === "boolean"
             ? { boolValue: value }
             : Number.isInteger(value)

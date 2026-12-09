@@ -283,9 +283,13 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
   // only while telemetry is measuring (`recordServerRequest` calls the route
   // function only then). The same array per revision, so its trie is built once.
   async function routeTemplate(url: URL): Promise<string | undefined> {
+    return (await routeEntry(url))?.path;
+  }
+
+  async function routeEntry(url: URL): Promise<{ path: string; name: string } | undefined> {
     const [routes] = await cms.forRelease().routes();
     const match = matchRoute(url, { routes: routes ?? [] });
-    return match.kind === "match" ? match.entry.path : undefined;
+    return match.kind === "match" ? match.entry : undefined;
   }
 
   interface ErrorCapture {
@@ -340,16 +344,23 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     served: Served | undefined,
   ): void {
     try {
+      // The CMS page the route function matched, for `deco.page` (asked after the route).
+      let page: string | undefined;
       ctx.waitUntil(
         recordServerRequest({
-          route: () => {
+          route: async () => {
             if (served?.redirect) return REDIRECT_ROUTE;
             const url = new URL(request.url);
             const fixed = fixedRoute(url.pathname);
             if (fixed !== null) return fixed;
             // The site's own `routes` answer has no template the worker knows.
-            return served?.routed ? undefined : routeTemplate(url);
+            if (served?.routed) return undefined;
+            const entry = await routeEntry(url);
+            page = entry?.name;
+            return entry?.path;
           },
+          page: () => page,
+          path: request.url,
           method: request.method,
           status,
           cache,

@@ -26,10 +26,15 @@
  * are. `cache` is `DRAFT` for a draft render (the proxy forwarded
  * `x-deco-version`, or the request was rewritten onto `/_draft`) and otherwise
  * `BYPASS`: Next decides its cache (`x-nextjs-cache`) on the response, which
- * the span never sees.
+ * the span never sees. `deco.page` is the CMS page `matchRoute` matched while
+ * the request rendered (the first one), else `route:<template>`; the
+ * request's path (Next's `http.target`) feeds the top-paths table and tail
+ * events, normalized, never a label (see `@decocms/blocks/metrics`).
  */
 
-import { recordServerRequest } from "@decocms/blocks/metrics";
+// A namespace import: `onPageMatched`/`normalizePath` (blocks 8.27) are optional, so an
+// older blocks in the app (peer ^8.21) still loads; it records no `deco.page` and no path.
+import * as metrics from "@decocms/blocks/metrics";
 import { flushTelemetry, reportError } from "@decocms/blocks/telemetry";
 import type {
   Context,
@@ -81,6 +86,14 @@ export interface ServerRequestSpanProcessor {
   shutdown(): Promise<void>;
 }
 
+/** The span attribute the matched CMS page is kept under. */
+const PAGE = "deco.page";
+/** Next's request target (`/p/123?x=1`), set when the span starts. */
+const TARGET = "http.target";
+
+/** The `@opentelemetry/api` `register()` loaded, for `onRequestError`'s active span. */
+let loadedApi: Api | undefined;
+
 /** OpenTelemetry's `SpanStatusCode.ERROR`. */
 const STATUS_ERROR = 2;
 
@@ -89,7 +102,8 @@ const STATUS_ERROR = 2;
  * errors in a streamed render after response headers have been sent. Re-export
  * it alongside `register` from the site's `instrumentation.ts`.
  *
- * Only the route template and method travel: request paths, queries and headers
+ * The route template, method, the path normalized (no query, ids as `:id`)
+ * and the CMS page that rendered, when known, travel: queries and headers
  * never enter the report. Await the bounded flush because a serverless host may
  * freeze the process once Next finishes handling the error.
  */
@@ -100,12 +114,26 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
       source: context.routeType,
       route: context.routePath,
       method: request.method,
+      ...(typeof request.path === "string" && typeof metrics.normalizePath === "function"
+        ? { path: metrics.normalizePath(request.path) }
+        : {}),
+      ...pageOfActiveSpan(),
     });
     await flushTelemetry();
   } catch {
     // Reporting never changes Next's error handling.
   }
 };
+
+function pageOfActiveSpan(): { page?: string } {
+  try {
+    const span = loadedApi?.trace.getActiveSpan();
+    const page = span instanceof RequestSpan ? span.page : undefined;
+    return page === undefined ? {} : { page };
+  } catch {
+    return {};
+  }
+}
 
 /** Records one ended `BaseServer.handleRequest` span. Never throws. */
 function recordRequestSpan(
@@ -119,12 +147,14 @@ function recordRequestSpan(
   // Next sets the status before the span ends; a request that threw is a 5xx whatever it says.
   const status = errored && !(code >= 500) ? 500 : code || 500;
   // Never rejects; the span's route is already a string, so nothing to wait for.
-  void recordServerRequest({
+  void metrics.recordServerRequest({
     route,
     method: String(attributes["http.method"] ?? ""),
     status,
     cache: draft || isDraftRoute(route) ? "DRAFT" : "BYPASS",
     seconds,
+    ...(typeof attributes[TARGET] === "string" ? { path: attributes[TARGET] } : {}),
+    ...(typeof attributes[PAGE] === "string" ? { page: attributes[PAGE] } : {}),
   });
 }
 
@@ -187,6 +217,7 @@ export async function register(): Promise<void> {
     const api = await loadApi();
     if (api === undefined) return;
     global[REGISTERED] = true;
+    loadedApi = api;
     const draft = api.createContextKey("decocms.nextjs.draft");
     if (!api.trace.setGlobalTracerProvider(requestTracerProvider(api, draft))) {
       console.warn(
@@ -198,6 +229,11 @@ export async function register(): Promise<void> {
     // Both may already be registered by something else; Next's spans work with either.
     api.context.setGlobalContextManager(storageContextManager(api, new Storage()));
     api.propagation.setGlobalPropagator(draftPropagator(draft));
+    // The CMS page the request renders, kept on its span (the first match wins).
+    metrics.onPageMatched?.((page) => {
+      const span = api.trace.getActiveSpan();
+      if (span instanceof RequestSpan) span.setAttribute(PAGE, page);
+    });
   } catch {
     // Instrumentation never stops a server from starting.
   }
@@ -286,12 +322,25 @@ class RequestSpan implements Span {
     if (attributes) this.setAttributes(attributes);
   }
 
+  /** The CMS page matched while this request rendered, if any. */
+  get page(): string | undefined {
+    const page = this.#attributes[PAGE];
+    return typeof page === "string" ? page : undefined;
+  }
+
   spanContext(): SpanContext {
     return this.#context;
   }
   setAttribute(key: string, value: unknown): this {
-    if (key === "http.route" || key === "http.status_code" || key === "http.method") {
+    if (
+      key === "http.route" ||
+      key === "http.status_code" ||
+      key === "http.method" ||
+      key === TARGET
+    ) {
       this.#attributes[key] = value;
+    } else if (key === PAGE && this.#attributes[PAGE] === undefined) {
+      this.#attributes[PAGE] = value;
     } else if (key === BUBBLE && value === true) {
       this.#proxy = true;
     }

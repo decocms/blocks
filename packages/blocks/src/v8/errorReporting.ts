@@ -3,7 +3,9 @@
  * bindings call this at their own error boundaries; reporting never replaces
  * an exception, changes a response, or installs a process-wide handler.
  */
+
 import { isResolutionError } from "./errors.ts";
+import { normalizePath } from "./pathSketch.ts";
 import { currentTelemetry } from "./telemetry.ts";
 
 export { applySiteToken } from "./telemetry.ts";
@@ -18,6 +20,10 @@ export interface ErrorReportContext {
   status?: number;
   /** A static component identifier, never its props or a component stack. */
   component?: string;
+  /** The request's path: sent normalized (`normalizePath`: no query, ids as `:id`) as `url.path`. */
+  path?: string;
+  /** The CMS page block that rendered, sent as `deco.page`. */
+  page?: string;
 }
 
 const SOURCES = new Set(["request", "render", "action", "route", "proxy"]);
@@ -108,6 +114,9 @@ async function recordError(
     "deco.framework": framework,
     "deco.component": component(context.component),
     "http.route": routeTemplate,
+    "url.path": typeof context.path === "string" ? normalizePath(context.path) : undefined,
+    "deco.page":
+      typeof context.page === "string" && context.page ? context.page.slice(0, 100) : undefined,
     "http.request.method":
       method === undefined ? undefined : METHODS.has(method) ? method : "_OTHER",
     "http.response.status_code":

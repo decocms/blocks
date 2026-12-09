@@ -33,7 +33,7 @@ describe("onRequestError", () => {
     "route",
     "action",
     "proxy",
-  ] as const)("reports a %s failure with only the route template and method", async (source) => {
+  ] as const)("reports a %s failure with the route template, method and normalized path", async (source) => {
     const error = new Error("request failed");
     await onRequestError(error, request, context(source));
     expect(reporting.reportError).toHaveBeenCalledExactlyOnceWith(error, {
@@ -41,6 +41,8 @@ describe("onRequestError", () => {
       source,
       route: "/customer/[order]",
       method: "POST",
+      // No query, no headers: the path only, normalized.
+      path: "/customer/private-order",
     });
     expect(reporting.flushTelemetry).toHaveBeenCalledTimes(1);
     // A streamed rendering failure can happen after 200 headers. The hook
