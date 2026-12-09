@@ -196,6 +196,46 @@ describe("metrics", () => {
     expect(point.bucketCounts.length).toBe(point.explicitBounds.length + 1);
   });
 
+  it("sends runtime gauges (last value per label set) and durations with the metrics batch", async () => {
+    const { sent } = collector();
+    createCMS({
+      blocks: docsBlocks(),
+      content: docsSnapshot(),
+      site: undefined,
+      telemetry: { endpoint: ENDPOINT },
+    });
+    const { recordGauge, recordDuration } = await import("./metrics");
+    const id = { "service.instance.id": "i1" };
+    recordGauge("nodejs.eventloop.delay.p99", 0.5, id, "s");
+    recordGauge("nodejs.eventloop.delay.p99", 1.2, id, "s");
+    recordGauge("v8js.memory.heap.used", 10, { ...id, "v8js.heap.space.name": "old_space" }, "By");
+    recordGauge("v8js.memory.heap.used", Number.NaN, id, "By");
+    recordDuration("v8js.gc.duration", 0.003, { ...id, "v8js.gc.type": "minor" });
+    await runBackground();
+
+    expect(sent).toHaveLength(1);
+    const metrics = sent[0]?.body.resourceMetrics[0].scopeMetrics[0].metrics;
+    const byName = Object.fromEntries(metrics.map((m: any) => [m.name, m]));
+    expect(byName["v8js.gc.duration"].histogram.dataPoints[0].count).toBe("1");
+    const p99 = byName["nodejs.eventloop.delay.p99"];
+    expect(p99.unit).toBe("s");
+    expect(p99.gauge.dataPoints).toHaveLength(1);
+    expect(p99.gauge.dataPoints[0].asDouble).toBe(1.2);
+    expect(attrs(p99.gauge.dataPoints[0].attributes)).toEqual(id);
+    const heap = byName["v8js.memory.heap.used"];
+    expect(heap.unit).toBe("By");
+    expect(heap.gauge.dataPoints).toHaveLength(1);
+  });
+
+  it("records no gauge while metrics are off", async () => {
+    const { sent } = collector();
+    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), site: undefined, telemetry: false });
+    const { recordGauge } = await import("./metrics");
+    recordGauge("nodejs.eventloop.utilization", 0.5);
+    await runBackground();
+    expect(sent).toHaveLength(0);
+  });
+
   it("labels batches with the site and service name for the hosted collector", async () => {
     const { sent } = collector();
     createCMS({ blocks: docsBlocks(), site: "acme", token: "tok" });

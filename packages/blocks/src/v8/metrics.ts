@@ -297,3 +297,51 @@ export async function recordServerRequest(request: ServerRequest): Promise<void>
     // A metric never breaks a request.
   }
 }
+
+/** A label value a runtime reading may carry: short strings and numbers only. */
+type RuntimeAttributes = Record<string, string | number>;
+
+/**
+ * For a binding's process-level readings (8.28; `@decocms/nextjs/instrumentation`
+ * sends the Node runtime's event-loop delay and utilization and heap use
+ * this way): one gauge reading into the CMS's telemetry, sent with the next
+ * metrics batch (the last reading per name and label set). Does nothing when
+ * telemetry is off; never throws. The caller keeps the labels bounded.
+ */
+export function recordGauge(
+  name: string,
+  value: number,
+  attributes: RuntimeAttributes = {},
+  unit = "1",
+): void {
+  try {
+    const telemetry = currentTelemetry();
+    if (telemetry === undefined || !telemetry.measuring()) return;
+    // An older blocks copy's pipeline (the sink is a process global) has no gauges.
+    if (typeof telemetry.gauge !== "function") return;
+    telemetry.gauge(name, attributes, Number(value), unit);
+  } catch {
+    // A metric never breaks a server.
+  }
+}
+
+/**
+ * For a binding's process-level durations (8.28; GC pauses as
+ * `v8js.gc.duration`): one value, in seconds, into a delta histogram with
+ * the request metric's buckets. Does nothing when telemetry is off; never throws.
+ */
+export function recordDuration(
+  name: string,
+  seconds: number,
+  attributes: RuntimeAttributes = {},
+): void {
+  try {
+    const telemetry = currentTelemetry();
+    if (telemetry === undefined || !telemetry.measuring()) return;
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value < 0) return;
+    telemetry.histogram(name, attributes, value);
+  } catch {
+    // A metric never breaks a server.
+  }
+}

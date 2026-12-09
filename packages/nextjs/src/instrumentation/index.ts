@@ -13,7 +13,10 @@
  * whose only job is that span: when it ends, the request is recorded with
  * `recordServerRequest` from `@decocms/blocks/metrics`, into the CMS's
  * telemetry in the same process. No span is exported anywhere and every other
- * span Next.js asks for is a shared non-recording one. With no
+ * span Next.js asks for is a shared non-recording one. On the Node.js
+ * runtime it also starts the runtime-health readings (event-loop delay and
+ * utilization, heap used and limit, GC pauses; see `./runtime.ts`), sent
+ * once a minute with the request metric. With no
  * `@opentelemetry/api` reachable, on the Edge runtime, or when another
  * provider is already registered, it registers nothing and never throws.
  *
@@ -210,6 +213,11 @@ export async function register(): Promise<void> {
   try {
     const global = globalThis as Record<PropertyKey, unknown>;
     if (global[REGISTERED] === true || typeof global.EdgeRuntime === "string") return;
+    // Event loop and heap readings, Node.js only: a literal check Next inlines, so the
+    // Edge bundle never sees the import (and Workers never load this binding).
+    if (process.env.NEXT_RUNTIME === "nodejs") {
+      void import("./runtime.ts").then(({ startRuntimeMetrics }) => startRuntimeMetrics());
+    }
     const Storage = global.AsyncLocalStorage as
       | (new () => AsyncLocalStorageLike<Context>)
       | undefined;
