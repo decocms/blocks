@@ -125,6 +125,8 @@ export interface KVNamespace {
 //   index:deployments      JSON [{id, ts}] (newest last) — GC bookkeeping
 //   redirect:<id>:<path>   ONE key per exact redirect (see below)
 //   index:redirects:<id>   sorted hashes of the paths that have one
+//   redirect:set:<set>:<path>   (set mode) exact redirect of a content-addressed set
+//   index:redirect-set:<set>    (set mode) marker: the set is fully written
 // ---------------------------------------------------------------------------
 
 /** KV key holding the full decofile JSON for deployment `id`. */
@@ -186,6 +188,36 @@ export function redirectKey(id: string, path: string): string {
 export function redirectIndexKey(id: string): string {
   return `index:redirects:${id}`;
 }
+
+/**
+ * Set mode: exact redirects keyed by the hash of their CONTENT (`set`), not by
+ * deployment, so a deploy whose redirect set is unchanged reuses the keys
+ * already there and writes none. Key prefix holding set `set`'s rules.
+ * `index:redirects:<id>` then reads `{"set":"<set>","hashes":[...]}` (the
+ * legacy bare array keeps working) and the worker looks up `redirectSetKey`.
+ */
+export function redirectSetPrefix(set: string): string {
+  return `redirect:set:${set}:`;
+}
+
+/** KV key for one exact redirect of set `set`. Same `path` contract as
+ * `redirectKey`: already normalized on both sides. */
+export function redirectSetKey(set: string, path: string): string {
+  return `${redirectSetPrefix(set)}${path}`;
+}
+
+/**
+ * Marker written AFTER all rules of set `set`: its presence means "set
+ * complete", so a later sync can reuse it. Value: JSON `{ "ts": <epoch ms>,
+ * "count": <n> }`; `ts` is refreshed on every reuse and is what GC reads as
+ * "recently used".
+ */
+export function redirectSetMarkerKey(set: string): string {
+  return `${REDIRECT_SET_MARKER_PREFIX}${set}`;
+}
+
+/** Prefix of every `redirectSetMarkerKey` (listed by GC). */
+export const REDIRECT_SET_MARKER_PREFIX = "index:redirect-set:";
 
 /** The hash `redirectIndexKey` stores for a normalized path. A collision only
  * costs one KV read that finds nothing. */

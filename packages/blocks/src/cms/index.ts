@@ -15,7 +15,11 @@ export {
   redirectIndexKey,
   redirectKey,
   redirectPathHash,
+  REDIRECT_SET_MARKER_PREFIX,
   redirectPrefix,
+  redirectSetKey,
+  redirectSetMarkerKey,
+  redirectSetPrefix,
   revisionKey,
   snapshotKey,
 } from "./blockSource";

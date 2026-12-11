@@ -15,10 +15,16 @@ import {
   redirectIndexKey,
   redirectKey,
   redirectPathHash,
+  REDIRECT_SET_MARKER_PREFIX,
   redirectPrefix,
+  redirectSetKey,
+  redirectSetMarkerKey,
+  redirectSetPrefix,
   revisionKey,
   snapshotKey,
 } from "@decocms/blocks/cms";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type ExactRedirect, splitExactRedirects, storedExactRedirectValue } from "@decocms/blocks/sdk/redirects";
@@ -189,7 +195,9 @@ export async function syncRedirectsToKv(
   client: KvRestClient,
   redirects: ExactRedirect[],
   id: string,
-): Promise<{ written: number; deleted: number }> {
+  opts: { setKeys?: boolean } = {},
+): Promise<{ written: number; deleted: number; set?: string }> {
+  if (opts.setKeys) return syncRedirectSetToKv(client, redirects, id);
   const desired = new Map(
     redirects.map((r) => [redirectKey(id, r.path), JSON.stringify(storedExactRedirectValue(r))]),
   );
@@ -209,6 +217,80 @@ export async function syncRedirectsToKv(
   await client.put(redirectIndexKey(id), JSON.stringify(hashes));
 
   return { written: desired.size, deleted: stale.length };
+}
+
+/**
+ * Content hash of a redirect set: first 16 hex chars of sha256 over the rules
+ * `[path, serialized value]` sorted by path, so it is order-independent.
+ */
+export function redirectSetHash(redirects: ExactRedirect[]): string {
+  const canonical = redirects
+    .map((r) => [r.path, JSON.stringify(storedExactRedirectValue(r))] as const)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
+}
+
+/**
+ * Set mode of `syncRedirectsToKv`: rules live under `redirect:set:<set>:<path>`
+ * and are written only when the set's marker is absent. A reused set costs one
+ * write (the marker's fresh `ts`, which GC reads as "recently used") plus the
+ * index. Legacy `redirect:<id>:*` keys of this deployment are removed.
+ */
+async function syncRedirectSetToKv(
+  client: KvRestClient,
+  redirects: ExactRedirect[],
+  id: string,
+): Promise<{ written: number; deleted: number; set: string }> {
+  const set = redirectSetHash(redirects);
+  const markerKey = redirectSetMarkerKey(set);
+  const desired = new Map(
+    redirects.map((r) => [redirectSetKey(set, r.path), JSON.stringify(storedExactRedirectValue(r))]),
+  );
+
+  let written = 0;
+  const reused = (await client.get(markerKey)) !== null;
+  if (!reused && desired.size > 0) {
+    await client.putMany([...desired].map(([key, value]) => ({ key, value })));
+    written = desired.size;
+  }
+  // After all the rules: its presence means "set complete".
+  await client.put(markerKey, JSON.stringify({ ts: Date.now(), count: desired.size }));
+
+  const legacy = await client.list(redirectPrefix(id));
+  if (legacy.length > 0) await client.deleteMany(legacy);
+
+  // After the rules, so the index never names a path whose key isn't there yet.
+  const hashes = [...new Set(redirects.map((r) => redirectPathHash(r.path)))].sort((a, b) => a - b);
+  await client.put(redirectIndexKey(id), JSON.stringify({ set, hashes }));
+
+  return { written, deleted: legacy.length, set };
+}
+
+/**
+ * Whether the site's worker understands set-mode redirects (index v2). Writing
+ * v2 for an older `@decocms/tanstack` would break its redirects, so this is
+ * gated on the capability the installed package declares
+ * (`deco.redirectSetKeys` in its package.json). `DECO_REDIRECT_SET_KEYS`
+ * (0/false, 1/true) overrides. Any error means legacy.
+ */
+export function resolveRedirectSetKeys(cwd: string = process.cwd()): boolean {
+  const env = process.env.DECO_REDIRECT_SET_KEYS?.trim().toLowerCase();
+  if (env === "0" || env === "false") return false;
+  if (env === "1" || env === "true") return true;
+  try {
+    let pkgPath: string | null = null;
+    try {
+      pkgPath = createRequire(path.join(cwd, "noop.js")).resolve("@decocms/tanstack/package.json");
+    } catch {
+      // The package restricts `exports`; read the file directly.
+    }
+    pkgPath ??= path.join(cwd, "node_modules", "@decocms", "tanstack", "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { deco?: { redirectSetKeys?: unknown } };
+    const cap = pkg?.deco?.redirectSetKeys;
+    return typeof cap === "number" && cap >= 1;
+  } catch {
+    return false;
+  }
 }
 
 /** Point `index:live` at deployment `id` (post-activation, from the deploy step). */
@@ -270,9 +352,55 @@ export async function recordAndGcDeployment(
       pruned.push(entry.id);
     }
     await client.put(DEPLOYMENTS_KEY, JSON.stringify([...keptOld, ...recent]));
+    if (pruned.length > 0) await gcRedirectSets(client, [...keptOld, ...recent], Date.now());
   } else {
     await client.put(DEPLOYMENTS_KEY, JSON.stringify(list));
   }
 
   return { pruned };
+}
+
+/** A set unreferenced by any retained deployment is kept this long after its
+ * marker was last touched: protects a concurrent sync that reused the set but
+ * has not written its index yet. */
+export const REDIRECT_SET_GC_GRACE_MS = 60 * 60 * 1000;
+
+/** The set named by a deployment's v2 `index:redirects:<id>`, or null. */
+async function readIndexSet(client: KvRestClient, id: string): Promise<string | null> {
+  const raw = await client.get(redirectIndexKey(id));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { set?: unknown } | unknown[] | null;
+    if (parsed && !Array.isArray(parsed) && typeof parsed.set === "string") return parsed.set;
+  } catch {
+    // legacy/malformed: references no set
+  }
+  return null;
+}
+
+/** Delete redirect sets no retained deployment references (and past the grace). */
+async function gcRedirectSets(client: KvRestClient, retained: DeploymentEntry[], now: number): Promise<void> {
+  const markers = await client.list(REDIRECT_SET_MARKER_PREFIX);
+  if (markers.length === 0) return;
+  const referenced = new Set<string>();
+  for (const entry of retained) {
+    const set = await readIndexSet(client, entry.id);
+    if (set) referenced.add(set);
+  }
+  for (const markerKey of markers) {
+    const set = markerKey.slice(REDIRECT_SET_MARKER_PREFIX.length);
+    if (referenced.has(set)) continue;
+    let ts = now; // malformed marker: treat as "now" (do not delete)
+    try {
+      const raw = await client.get(markerKey);
+      const parsed = raw ? (JSON.parse(raw) as { ts?: unknown }) : null;
+      if (parsed && typeof parsed.ts === "number") ts = parsed.ts;
+    } catch {
+      // keep ts = now
+    }
+    if (now - ts < REDIRECT_SET_GC_GRACE_MS) continue;
+    const keys = await client.list(redirectSetPrefix(set));
+    if (keys.length > 0) await client.deleteMany(keys);
+    await client.delete(markerKey);
+  }
 }

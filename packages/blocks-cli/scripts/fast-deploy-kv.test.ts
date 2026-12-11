@@ -9,6 +9,8 @@ import {
   revisionKey,
   snapshotKey,
   redirectPathHash,
+  redirectSetKey,
+  redirectSetMarkerKey,
 } from "@decocms/blocks/cms";
 import { splitExactRedirects } from "@decocms/blocks/sdk/redirects";
 import { createKvRestClient, type KvRestClient, kvConfigFromEnv } from "./lib/cf-kv-rest";
@@ -16,7 +18,10 @@ import { readDecofileFromDir } from "./lib/read-decofile";
 import { kvNamespaceIdFromToml, kvNamespaceIdFromWrangler } from "./lib/wrangler-config";
 import {
   buildSnapshot,
+  REDIRECT_SET_GC_GRACE_MS,
   recordAndGcDeployment,
+  redirectSetHash,
+  resolveRedirectSetKeys,
   setLiveDeployment,
   syncRedirectsToKv,
   verifySnapshotInKv,
@@ -545,5 +550,195 @@ describe("syncRedirectsToKv", () => {
     const { client, store } = makeBulkClient({ [snapshotKey(ID)]: "{}" });
     await syncRedirectsToKv(client, [rule("/a", "/b")], ID);
     expect(store.has(snapshotKey(ID))).toBe(true);
+  });
+});
+
+describe("syncRedirectsToKv — set mode", () => {
+  function makeBulkClient(initial: Record<string, string> = {}) {
+    const store = new Map(Object.entries(initial));
+    const calls = { putMany: 0, putManyKeys: 0, put: 0 };
+    const client = {
+      get: (k: string) => Promise.resolve(store.get(k) ?? null),
+      put: (k: string, v: string) => {
+        calls.put++;
+        store.set(k, v);
+        return Promise.resolve();
+      },
+      delete: (k: string) => {
+        store.delete(k);
+        return Promise.resolve();
+      },
+      list: (prefix?: string) =>
+        Promise.resolve([...store.keys()].filter((k) => !prefix || k.startsWith(prefix))),
+      putMany: (entries: Array<{ key: string; value: string }>) => {
+        calls.putMany++;
+        calls.putManyKeys += entries.length;
+        for (const e of entries) store.set(e.key, e.value);
+        return Promise.resolve();
+      },
+      deleteMany: (keys: string[]) => {
+        for (const k of keys) store.delete(k);
+        return Promise.resolve();
+      },
+    };
+    return { client: client as unknown as KvRestClient, store, calls };
+  }
+  const rule = (path: string, to: string, status: 301 | 307 = 301) => ({ path, to, status });
+  const rules = [rule("/a", "/x"), rule("/b", "/y")];
+
+  it("first sync writes rules, marker and the v2 index", async () => {
+    const { client, store } = makeBulkClient();
+    const out = await syncRedirectsToKv(client, rules, ID, { setKeys: true });
+    const set = redirectSetHash(rules);
+    expect(out).toEqual({ written: 2, deleted: 0, set });
+    expect(store.get(redirectSetKey(set, "/a"))).toBe('{"to":"/x","status":301}');
+    expect(JSON.parse(store.get(redirectSetMarkerKey(set))!)).toMatchObject({ count: 2 });
+    const hashes = [redirectPathHash("/a"), redirectPathHash("/b")].sort((a, b) => a - b);
+    expect(JSON.parse(store.get(`index:redirects:${ID}`)!)).toEqual({ set, hashes });
+  });
+
+  it("a second sync of the same set writes no rules, only marker touch + index", async () => {
+    const { client, store, calls } = makeBulkClient();
+    await syncRedirectsToKv(client, rules, ID, { setKeys: true });
+    const set = redirectSetHash(rules);
+    store.set(redirectSetMarkerKey(set), JSON.stringify({ ts: 1, count: 2 }));
+    const before = { ...calls };
+    const out = await syncRedirectsToKv(client, rules, "other-id", { setKeys: true });
+    expect(out.written).toBe(0);
+    expect(calls.putMany).toBe(before.putMany);
+    expect(calls.put - before.put).toBe(2); // marker + index
+    expect(JSON.parse(store.get(redirectSetMarkerKey(set))!).ts).toBeGreaterThan(1);
+    expect(store.has(`index:redirects:other-id`)).toBe(true);
+  });
+
+  it("changed rules produce a new set", async () => {
+    const { client, store } = makeBulkClient();
+    const a = await syncRedirectsToKv(client, rules, ID, { setKeys: true });
+    const next = [...rules, rule("/c", "/z")];
+    const b = await syncRedirectsToKv(client, next, ID, { setKeys: true });
+    expect(b.set).not.toBe(a.set);
+    expect(b.written).toBe(3);
+    expect(store.has(redirectSetKey(b.set!, "/c"))).toBe(true);
+    expect(JSON.parse(store.get(`index:redirects:${ID}`)!).set).toBe(b.set);
+  });
+
+  it("the set hash is order-independent", () => {
+    expect(redirectSetHash(rules)).toBe(redirectSetHash([...rules].reverse()));
+    expect(redirectSetHash(rules)).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("deletes this deployment's legacy per-id keys, not others'", async () => {
+    const { client, store } = makeBulkClient({
+      [`redirect:${ID}:/a`]: '{"to":"/x","status":301}',
+      "redirect:other:/a": '{"to":"/x","status":301}',
+    });
+    const out = await syncRedirectsToKv(client, rules, ID, { setKeys: true });
+    expect(out.deleted).toBe(1);
+    expect(store.has(`redirect:${ID}:/a`)).toBe(false);
+    expect(store.has("redirect:other:/a")).toBe(true);
+  });
+
+  it("empty list still writes a v2 index with no hashes", async () => {
+    const { client, store } = makeBulkClient();
+    const out = await syncRedirectsToKv(client, [], ID, { setKeys: true });
+    expect(JSON.parse(store.get(`index:redirects:${ID}`)!)).toEqual({ set: out.set, hashes: [] });
+  });
+});
+
+describe("resolveRedirectSetKeys", () => {
+  const tmp = (pkg?: unknown) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rsk-"));
+    if (pkg !== undefined) {
+      const d = path.join(dir, "node_modules", "@decocms", "tanstack");
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "package.json"), JSON.stringify(pkg));
+    }
+    return dir;
+  };
+  const withEnv = (v: string | undefined, fn: () => void) => {
+    const prev = process.env.DECO_REDIRECT_SET_KEYS;
+    if (v === undefined) delete process.env.DECO_REDIRECT_SET_KEYS;
+    else process.env.DECO_REDIRECT_SET_KEYS = v;
+    try {
+      fn();
+    } finally {
+      if (prev === undefined) delete process.env.DECO_REDIRECT_SET_KEYS;
+      else process.env.DECO_REDIRECT_SET_KEYS = prev;
+    }
+  };
+
+  it("env forces on/off regardless of the package", () => {
+    const dir = tmp({ deco: { redirectSetKeys: 1 } });
+    withEnv("0", () => expect(resolveRedirectSetKeys(dir)).toBe(false));
+    withEnv("false", () => expect(resolveRedirectSetKeys(dir)).toBe(false));
+    withEnv("1", () => expect(resolveRedirectSetKeys(tmp())).toBe(true));
+    withEnv("true", () => expect(resolveRedirectSetKeys(tmp())).toBe(true));
+  });
+
+  it("reads the capability from the installed @decocms/tanstack", () => {
+    withEnv(undefined, () => {
+      expect(resolveRedirectSetKeys(tmp({ deco: { redirectSetKeys: 1 } }))).toBe(true);
+      expect(resolveRedirectSetKeys(tmp({ name: "x" }))).toBe(false);
+      expect(resolveRedirectSetKeys(tmp({ deco: { redirectSetKeys: 0 } }))).toBe(false);
+    });
+  });
+
+  it("is legacy when the package is missing", () => {
+    withEnv(undefined, () => expect(resolveRedirectSetKeys(tmp())).toBe(false));
+  });
+});
+
+describe("recordAndGcDeployment — redirect set GC", () => {
+  function makeGcClient(initial: Record<string, string>) {
+    const store = new Map(Object.entries(initial));
+    const client = {
+      get: (k: string) => Promise.resolve(store.get(k) ?? null),
+      put: (k: string, v: string) => (store.set(k, v), Promise.resolve()),
+      delete: (k: string) => (store.delete(k), Promise.resolve()),
+      list: (p?: string) => Promise.resolve([...store.keys()].filter((k) => !p || k.startsWith(p))),
+      putMany: () => Promise.resolve(),
+      deleteMany: (keys: string[]) => (keys.forEach((k) => store.delete(k)), Promise.resolve()),
+    };
+    return { client: client as unknown as KvRestClient, store };
+  }
+  const now = Date.now();
+  const old = now - REDIRECT_SET_GC_GRACE_MS - 1000;
+  const marker = (ts: number) => JSON.stringify({ ts, count: 1 });
+  const base = (extra: Record<string, string>) => ({
+    [DEPLOYMENTS_KEY]: JSON.stringify([{ id: "d1", ts: 1 }, { id: "d2", ts: 2 }]),
+    "index:redirects:d2": JSON.stringify({ set: "keepme", hashes: [] }),
+    ...extra,
+  });
+
+  it("deletes an unreferenced old set, keeps referenced and recently used ones", async () => {
+    const { client, store } = makeGcClient(
+      base({
+        "index:redirects:d1": JSON.stringify({ set: "gone", hashes: [] }),
+        [redirectSetMarkerKey("gone")]: marker(old),
+        [redirectSetKey("gone", "/a")]: "{}",
+        [redirectSetMarkerKey("keepme")]: marker(old),
+        [redirectSetKey("keepme", "/a")]: "{}",
+        [redirectSetMarkerKey("fresh")]: marker(now),
+        [redirectSetKey("fresh", "/a")]: "{}",
+        [redirectSetMarkerKey("broken")]: "not json",
+        [redirectSetKey("broken", "/a")]: "{}",
+      }),
+    );
+    const { pruned } = await recordAndGcDeployment(client, "d3", now, 2);
+    expect(pruned).toEqual(["d1"]);
+    expect(store.has(redirectSetMarkerKey("gone"))).toBe(false);
+    expect(store.has(redirectSetKey("gone", "/a"))).toBe(false);
+    for (const s of ["keepme", "fresh", "broken"]) {
+      expect(store.has(redirectSetMarkerKey(s))).toBe(true);
+      expect(store.has(redirectSetKey(s, "/a"))).toBe(true);
+    }
+  });
+
+  it("does not touch sets when nothing was pruned", async () => {
+    const { client, store } = makeGcClient(
+      base({ [redirectSetMarkerKey("old")]: marker(old), [redirectSetKey("old", "/a")]: "{}" }),
+    );
+    await recordAndGcDeployment(client, "d3", now, 10);
+    expect(store.has(redirectSetMarkerKey("old"))).toBe(true);
   });
 });
