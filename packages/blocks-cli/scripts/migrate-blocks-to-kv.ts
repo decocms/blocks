@@ -34,6 +34,7 @@ import { createKvRestClient, kvConfigFromEnv } from "./lib/cf-kv-rest";
 import {
   buildSnapshot,
   readKvDecofile,
+  resolveRedirectSetKeys,
   syncRedirectsToKv,
   verifySnapshotInKv,
   writeSnapshotToKv,
@@ -103,7 +104,13 @@ async function main() {
   }
 
   try {
-    await syncRedirectsToKv(client, split.exact, opts.deploymentId);
+    const setKeys = resolveRedirectSetKeys();
+    const red = await syncRedirectsToKv(client, split.exact, opts.deploymentId, { setKeys });
+    console.log(
+      setKeys
+        ? `redirects (set mode ${red.set}): ${red.written} written, ${red.deleted} legacy removed.`
+        : `redirects (legacy per-deployment keys): ${red.written} written, ${red.deleted} removed.`,
+    );
     await writeSnapshotToKv(client, snap, opts.deploymentId);
     const verify = await verifySnapshotInKv(client, snap.revision, opts.deploymentId);
     if (!verify.ok) {

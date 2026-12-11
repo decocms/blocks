@@ -11,6 +11,11 @@
  * Globs stay in the decofile and in memory: they must be scanned in order
  * against the path, so they can never be a key lookup. There are tens of them.
  *
+ * The key is `redirect:<deployment-id>:<path>` for a legacy index (bare array)
+ * or `redirect:set:<set>:<path>` when `index:redirects:<id>` is the v2 object
+ * `{ set, hashes }` — rules addressed by content so an unchanged redirect set
+ * is not rewritten per deploy (see `redirectSetKey` in `@decocms/blocks/cms`).
+ *
  * Inert unless fast-deploy is on — without a `DECO_KV` binding there is nowhere
  * to look, and the rules are still in the decofile where `matchRedirect` finds
  * them. Same on-or-off switch as the rest of fast-deploy, so a site can't end
@@ -22,6 +27,7 @@ import {
   redirectIndexKey,
   redirectKey,
   redirectPathHash,
+  redirectSetKey,
   type StoredRedirect,
 } from "@decocms/blocks/cms";
 import { normalizePath, type Redirect, selectExactRedirect } from "@decocms/blocks/sdk/redirects";
@@ -63,17 +69,39 @@ const G = globalThis as unknown as {
  * The deployment's `index:redirects:<id>`: which paths have a rule at all.
  * Nearly every request is for a path that has none, and each of those used to
  * be a billed KV read that found nothing.
- * One read per isolate per `TTL_MS` replaces them. `hashes` is null when the
- * deployment has no index (synced before the key existed) or the read failed:
+ * One read per isolate per `TTL_MS` replaces them. `value` is null when the
+ * deployment has no index (synced before the key existed) or the read failed or was malformed:
  * then every path is looked up as before.
  */
 interface RedirectIndex {
   id: string;
-  hashes: Uint32Array | null;
+  /** Null when there is no usable index. */
+  value: ParsedIndex | null;
   expiresAt: number;
-  pending?: Promise<Uint32Array | null>;
+  pending?: Promise<ParsedIndex | null>;
   /** When `pending` was opened, so a read nobody can finish is not joined. */
   startedAt: number;
+}
+
+/** A parsed `index:redirects:<id>`; `set` is null for the legacy array. */
+interface ParsedIndex {
+  set: string | null;
+  hashes: Uint32Array;
+}
+
+function parseIndex(raw: string | null): ParsedIndex | null {
+  if (raw === null) return null;
+  const parsed = JSON.parse(raw) as unknown;
+  if (Array.isArray(parsed)) {
+    return { set: null, hashes: Uint32Array.from(parsed as number[]).sort() };
+  }
+  if (parsed && typeof parsed === "object") {
+    const { set, hashes } = parsed as { set?: unknown; hashes?: unknown };
+    if (typeof set === "string" && Array.isArray(hashes)) {
+      return { set, hashes: Uint32Array.from(hashes as number[]).sort() };
+    }
+  }
+  return null;
 }
 
 /**
@@ -93,7 +121,7 @@ export const REDIRECT_INDEX_TIMEOUT_MS = 1_000;
 async function redirectIndex(
   kv: { get(key: string): Promise<string | null> },
   id: string,
-): Promise<Uint32Array | null> {
+): Promise<ParsedIndex | null> {
   const current = G.__decoRedirectIndex;
   if (current?.id === id) {
     if (current.pending) {
@@ -103,22 +131,19 @@ async function redirectIndex(
         return awaitIndex(current, current.pending);
       }
     } else if (Date.now() < current.expiresAt) {
-      return current.hashes;
+      return current.value;
     }
   }
-  const entry: RedirectIndex = { id, hashes: null, expiresAt: 0, startedAt: Date.now() };
+  const entry: RedirectIndex = { id, value: null, expiresAt: 0, startedAt: Date.now() };
   const pending = kv
     .get(redirectIndexKey(id))
-    .then((raw) => {
-      const parsed = raw === null ? null : (JSON.parse(raw) as unknown);
-      return Array.isArray(parsed) ? Uint32Array.from(parsed as number[]).sort() : null;
-    })
+    .then(parseIndex)
     .catch(() => null)
-    .then((hashes) => {
-      entry.hashes = hashes;
+    .then((value) => {
+      entry.value = value;
       entry.expiresAt = Date.now() + TTL_MS;
       entry.pending = undefined;
-      return hashes;
+      return value;
     });
   entry.pending = pending;
   G.__decoRedirectIndex = entry;
@@ -133,8 +158,8 @@ async function redirectIndex(
  */
 function awaitIndex(
   entry: RedirectIndex,
-  pending: Promise<Uint32Array | null>,
-): Promise<Uint32Array | null> {
+  pending: Promise<ParsedIndex | null>,
+): Promise<ParsedIndex | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => {
     timer = setTimeout(() => resolve("late"), REDIRECT_INDEX_TIMEOUT_MS);
@@ -233,9 +258,9 @@ export async function lookupExactRedirect(
 
   const path = normalizePath(pathname);
   const index = await redirectIndex(kv, deploymentId);
-  if (index && !hasHash(index, redirectPathHash(path))) return null;
+  if (index && !hasHash(index.hashes, redirectPathHash(path))) return null;
 
-  const key = redirectKey(deploymentId, path);
+  const key = index?.set ? redirectSetKey(index.set, path) : redirectKey(deploymentId, path);
   const cached = peek(key);
   const stored = cached !== undefined ? cached.value : await read(kv, key);
   if (cached === undefined) remember(key, stored);

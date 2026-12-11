@@ -310,3 +310,37 @@ describe("precedence: exact (KV) over glob (memory)", () => {
     expect(hit).toMatchObject({ to: "/store/other" });
   });
 });
+
+describe("lookupExactRedirect — index v2 (set mode)", () => {
+  const hashes = (...paths: string[]) => paths.map(redirectPathHash).sort((a, b) => a - b);
+
+  it("reads redirect:set:<set>:<path> when the index names a set", async () => {
+    const kv = makeKV({
+      [`index:redirects:${ID}`]: JSON.stringify({ set: "abc123", hashes: hashes("/old") }),
+      "redirect:set:abc123:/old": '{"to":"/new","status":301}',
+      [`redirect:${ID}:/old`]: '{"to":"/legacy","status":301}',
+    });
+    await expect(lookupExactRedirect(enabled(kv), "/old")).resolves.toMatchObject({ to: "/new" });
+    expect(kv.rules).toHaveBeenCalledWith("redirect:set:abc123:/old");
+    await expect(lookupExactRedirect(enabled(kv), "/p/1")).resolves.toBeNull();
+    expect(kv.rules).toHaveBeenCalledTimes(1);
+  });
+
+  it("a legacy array index still reads redirect:<id>:<path>", async () => {
+    const kv = makeKV({
+      [`index:redirects:${ID}`]: JSON.stringify(hashes("/old")),
+      [`redirect:${ID}:/old`]: '{"to":"/legacy","status":301}',
+    });
+    await expect(lookupExactRedirect(enabled(kv), "/old")).resolves.toMatchObject({ to: "/legacy" });
+  });
+
+  it("a malformed object index falls back to the per-id key without an index", async () => {
+    const kv = makeKV({
+      [`index:redirects:${ID}`]: JSON.stringify({ set: 5, hashes: "x" }),
+      [`redirect:${ID}:/old`]: '{"to":"/legacy","status":301}',
+    });
+    await expect(lookupExactRedirect(enabled(kv), "/old")).resolves.toMatchObject({ to: "/legacy" });
+    await expect(lookupExactRedirect(enabled(kv), "/other")).resolves.toBeNull();
+    expect(kv.rules).toHaveBeenCalledTimes(2);
+  });
+});

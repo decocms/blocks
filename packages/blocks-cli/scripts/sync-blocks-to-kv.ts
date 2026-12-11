@@ -53,6 +53,7 @@ import {
   readKvDecofile,
   recordAndGcDeployment,
   setLiveDeployment,
+  resolveRedirectSetKeys,
   syncRedirectsToKv,
   verifySnapshotInKv,
   writeSnapshotToKv,
@@ -190,9 +191,14 @@ async function main() {
     // Redirects FIRST: the decofile no longer carries them, so publishing the
     // snapshot before the keys exist would leave a window where every migrated
     // URL 404s instead of redirecting.
-    const red = await syncRedirectsToKv(client, split.exact, opts.deploymentId);
-    if (red.written || red.deleted) {
-      console.log(`redirects: ${red.written} written, ${red.deleted} removed.`);
+    const setKeys = resolveRedirectSetKeys();
+    const red = await syncRedirectsToKv(client, split.exact, opts.deploymentId, { setKeys });
+    if (setKeys) {
+      console.log(
+        `redirects (set mode ${red.set}): ${red.written} written${red.written === 0 ? " (set reused)" : ""}, ${red.deleted} legacy removed.`,
+      );
+    } else if (red.written || red.deleted) {
+      console.log(`redirects (legacy per-deployment keys): ${red.written} written, ${red.deleted} removed.`);
     }
     await writeSnapshotToKv(client, snap, opts.deploymentId);
     const verify = await verifySnapshotInKv(client, snap.revision, opts.deploymentId);
