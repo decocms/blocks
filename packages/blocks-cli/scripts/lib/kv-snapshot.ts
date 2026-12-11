@@ -256,12 +256,13 @@ async function syncRedirectSetToKv(
   // After all the rules: its presence means "set complete".
   await client.put(markerKey, JSON.stringify({ ts: Date.now(), count: desired.size }));
 
-  const legacy = await client.list(redirectPrefix(id));
-  if (legacy.length > 0) await client.deleteMany(legacy);
-
   // After the rules, so the index never names a path whose key isn't there yet.
   const hashes = [...new Set(redirects.map((r) => redirectPathHash(r.path)))].sort((a, b) => a - b);
   await client.put(redirectIndexKey(id), JSON.stringify({ set, hashes }));
+
+  // After the v2 index: until it exists the worker still serves the legacy keys.
+  const legacy = await client.list(redirectPrefix(id));
+  if (legacy.length > 0) await client.deleteMany(legacy);
 
   return { written, deleted: legacy.length, set };
 }
@@ -378,6 +379,20 @@ async function readIndexSet(client: KvRestClient, id: string): Promise<string | 
   return null;
 }
 
+/** True when the marker's ts is older than the grace window. A missing or
+ * malformed marker counts as fresh (do not delete). */
+async function markerIsStale(client: KvRestClient, markerKey: string, now: number): Promise<boolean> {
+  let ts = now;
+  try {
+    const raw = await client.get(markerKey);
+    const parsed = raw ? (JSON.parse(raw) as { ts?: unknown }) : null;
+    if (parsed && typeof parsed.ts === "number") ts = parsed.ts;
+  } catch {
+    // keep ts = now
+  }
+  return now - ts >= REDIRECT_SET_GC_GRACE_MS;
+}
+
 /** Delete redirect sets no retained deployment references (and past the grace). */
 async function gcRedirectSets(client: KvRestClient, retained: DeploymentEntry[], now: number): Promise<void> {
   const markers = await client.list(REDIRECT_SET_MARKER_PREFIX);
@@ -390,17 +405,16 @@ async function gcRedirectSets(client: KvRestClient, retained: DeploymentEntry[],
   for (const markerKey of markers) {
     const set = markerKey.slice(REDIRECT_SET_MARKER_PREFIX.length);
     if (referenced.has(set)) continue;
-    let ts = now; // malformed marker: treat as "now" (do not delete)
-    try {
-      const raw = await client.get(markerKey);
-      const parsed = raw ? (JSON.parse(raw) as { ts?: unknown }) : null;
-      if (parsed && typeof parsed.ts === "number") ts = parsed.ts;
-    } catch {
-      // keep ts = now
-    }
-    if (now - ts < REDIRECT_SET_GC_GRACE_MS) continue;
+    if (!(await markerIsStale(client, markerKey, now))) continue;
+    // Re-read right before deleting: a concurrent deploy may have reused this
+    // set (refreshing the marker) since the read above. Residual race: a reuse
+    // landing between this re-read and the marker delete below still loses the
+    // set; KV has no compare-and-delete, so this only narrows the window.
+    if (!(await markerIsStale(client, markerKey, Date.now()))) continue;
     const keys = await client.list(redirectSetPrefix(set));
-    if (keys.length > 0) await client.deleteMany(keys);
+    // Marker first: if a later delete fails, a rule-less set must never keep a
+    // marker, or later syncs would see "reused" and skip writing the rules.
     await client.delete(markerKey);
+    if (keys.length > 0) await client.deleteMany(keys);
   }
 }

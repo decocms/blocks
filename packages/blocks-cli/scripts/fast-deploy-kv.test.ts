@@ -638,6 +638,29 @@ describe("syncRedirectsToKv — set mode", () => {
     expect(store.has("redirect:other:/a")).toBe(true);
   });
 
+  it("writes the v2 index before deleting the legacy keys", async () => {
+    const { client, store } = makeBulkClient({ [`redirect:${ID}:/a`]: '{"to":"/x","status":301}' });
+    const ops: string[] = [];
+    const c = client as unknown as {
+      put: (k: string, v: string) => Promise<void>;
+      deleteMany: (keys: string[]) => Promise<void>;
+    };
+    const put = c.put.bind(c);
+    const deleteMany = c.deleteMany.bind(c);
+    c.put = (k, v) => {
+      ops.push(`put:${k}`);
+      return put(k, v);
+    };
+    c.deleteMany = (keys) => {
+      ops.push(...keys.map((k) => `del:${k}`));
+      return deleteMany(keys);
+    };
+    await syncRedirectsToKv(client, rules, ID, { setKeys: true });
+    expect(ops.indexOf(`put:index:redirects:${ID}`)).toBeGreaterThanOrEqual(0);
+    expect(ops.indexOf(`put:index:redirects:${ID}`)).toBeLessThan(ops.indexOf(`del:redirect:${ID}:/a`));
+    expect(store.has(`redirect:${ID}:/a`)).toBe(false);
+  });
+
   it("empty list still writes a v2 index with no hashes", async () => {
     const { client, store } = makeBulkClient();
     const out = await syncRedirectsToKv(client, [], ID, { setKeys: true });
@@ -732,6 +755,60 @@ describe("recordAndGcDeployment — redirect set GC", () => {
       expect(store.has(redirectSetMarkerKey(s))).toBe(true);
       expect(store.has(redirectSetKey(s, "/a"))).toBe(true);
     }
+  });
+
+  it("deletes the marker before the rule keys", async () => {
+    const { client } = makeGcClient(
+      base({
+        "index:redirects:d1": JSON.stringify({ set: "gone", hashes: [] }),
+        [redirectSetMarkerKey("gone")]: marker(old),
+        [redirectSetKey("gone", "/a")]: "{}",
+      }),
+    );
+    const ops: string[] = [];
+    const c = client as unknown as {
+      delete: (k: string) => Promise<void>;
+      deleteMany: (keys: string[]) => Promise<void>;
+    };
+    const del = c.delete.bind(c);
+    const delMany = c.deleteMany.bind(c);
+    c.delete = (k) => {
+      ops.push(`del:${k}`);
+      return del(k);
+    };
+    c.deleteMany = (keys) => {
+      ops.push(...keys.map((k) => `del:${k}`));
+      return delMany(keys);
+    };
+    await recordAndGcDeployment(client, "d3", now, 2);
+    const m = ops.indexOf(`del:${redirectSetMarkerKey("gone")}`);
+    const r = ops.indexOf(`del:${redirectSetKey("gone", "/a")}`);
+    expect(m).toBeGreaterThanOrEqual(0);
+    expect(m).toBeLessThan(r);
+  });
+
+  it("skips deletion when the marker was refreshed between the first read and the delete", async () => {
+    const { client, store } = makeGcClient(
+      base({
+        "index:redirects:d1": JSON.stringify({ set: "raced", hashes: [] }),
+        [redirectSetMarkerKey("raced")]: marker(old),
+        [redirectSetKey("raced", "/a")]: "{}",
+      }),
+    );
+    const mk = redirectSetMarkerKey("raced");
+    const c = client as unknown as { get: (k: string) => Promise<string | null> };
+    const get = c.get.bind(c);
+    let markerReads = 0;
+    c.get = async (k) => {
+      const v = await get(k);
+      // A concurrent deploy reuses the set right after GC's first read.
+      if (k === mk && ++markerReads === 1) store.set(mk, marker(Date.now()));
+      return v;
+    };
+    await recordAndGcDeployment(client, "d3", now, 2);
+    expect(markerReads).toBe(2);
+    expect(store.has(mk)).toBe(true);
+    expect(store.has(redirectSetKey("raced", "/a"))).toBe(true);
   });
 
   it("does not touch sets when nothing was pruned", async () => {
