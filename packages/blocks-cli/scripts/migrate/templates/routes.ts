@@ -102,11 +102,15 @@ ${dnsPrefetch.join("\n")}
 });
 
 function RootLayout() {
+  // \`oneDollarStats\`: the framework renders OneDollarStats, the pageview
+  // tracker deco bills by. Without it (and without DECO_ANALYTICS_SITE_KEY)
+  // the site records no pageviews at all. No need to mount the component too.
   return (
     <DecoRootLayout
       lang="pt-BR"
       siteName="${deployedSiteName}"${isVtex ? `
       account="${vtexAccount}"` : ""}
+      oneDollarStats
     />
   );
 }
