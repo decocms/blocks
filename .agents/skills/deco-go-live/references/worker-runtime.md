@@ -17,8 +17,9 @@ What filled memory on storefronts that went live:
 | OOM on the sitemap (two stores) | `await upstream.text()` and `replaceAll` on the whole XML | stream: `new Response(upstream.body)` or a `TransformStream` |
 | Redirect table in memory (~18k rows) | the table bundled as code | keep it in the redirects block (content), not in a bundled module |
 
-What v8 itself holds per isolate: hosted block bodies in an LRU bounded at
-32 MB of JSON text (parsed objects take more), and the release index. Measure
+What v8 itself holds per isolate: the release index (and the previous one).
+Block bodies are not cached in the isolate; a request holds only the bodies it
+fetched, until it ends. Measure
 the rest.
 
 ```bash

@@ -1,11 +1,10 @@
 /**
  * The internal interface between the CMS and hosted releases
  * (`remoteLoader` with `site`): the current and previous index, the block
- * store, release checks, revisions by id and the preview hosts. Not exported
+ * fetcher, release checks, revisions by id and the preview hosts. Not exported
  * from the package.
  */
-import type { BlockStore } from "./blockStore.ts";
-import type { IndexedContent } from "./contentIndex.ts";
+import type { BodySource, IndexedContent } from "./contentIndex.ts";
 
 /** `Symbol.for`, so a second copy of this module recognises the source. */
 export const HOSTED: unique symbol = Symbol.for("decocms.blocks.hostedSource");
@@ -27,8 +26,8 @@ export interface HostedSource {
   readonly [HOSTED]: true;
   /** The `interval` the loader was created with; `createCMS` reads it. */
   readonly interval: number | undefined;
-  /** Bodies by hash, shared by every request of the isolate. */
-  readonly blocks: BlockStore;
+  /** Bodies by hash: a fetch per call, nothing held (a request's `Pin` dedupes). */
+  readonly blocks: BodySource;
   /**
    * The current index: the one held, or the first load (shared by concurrent
    * callers; a failure isn't kept and rejects with a `ContentUnavailableError`).

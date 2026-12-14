@@ -134,16 +134,16 @@ describe("cms.client", () => {
     expect(await seoTitle(cms.client())).toBe("Sunny!"); // the live site is untouched
   });
 
-  it("cl-06: an old release is fetched once and kept in memory (a revision never changes)", async () => {
+  it("cl-06: an old release's index is fetched once and kept in memory (a revision never changes); its bodies are not", async () => {
     const fetch = await delivery({ [OLD]: { title: "Last week" } });
     const cms = createCMS({ blocks: docsBlocks(), site: "acme" });
     for (let i = 0; i < 5; i++)
       expect(await seoTitle(cms.client({ version: OLD }))).toBe("Last week");
     const reads = fetch.mock.calls.filter(([url]) => String(url).endsWith(`${OLD}/index.json`));
     expect(reads).toHaveLength(1);
-    // Its body is fetched by hash once too: the same block store as the live site's.
+    // Its body is fetched by hash once per request, like the live site's: never held.
     const bodies = fetch.mock.calls.filter(([url]) => String(url).includes("/blocks/"));
-    expect(bodies).toHaveLength(1);
+    expect(bodies).toHaveLength(5);
   });
 
   it("cl-07: an old release is read whatever schema it was published with: no schema check", async () => {

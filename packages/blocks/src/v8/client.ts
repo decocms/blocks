@@ -135,7 +135,7 @@ export class CMSClient implements Client {
   prefetch(name: string): void {
     if (typeof name !== "string") return;
     // Kept alive: a request may end (a redirect, a cached page) before its
-    // prefetch settles, and later requests share the fetches it started.
+    // prefetch settles. Its bodies stay with this client's pin only.
     keepAlive(
       this.#pin(name).then((pinned) => {
         if ("error" in pinned) return;

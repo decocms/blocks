@@ -985,7 +985,7 @@ describe("design decisions", () => {
     }
   });
 
-  it("dd-14: remoteLoader keeps serving the content it has when the delivery CDN is unreachable", async () => {
+  it("dd-14: remoteLoader keeps its index when the delivery CDN is unreachable; bodies (never held in the isolate) fail per block", async () => {
     const cdn = fakeDelivery("s");
     const { revision } = await cdn.publish({ X: { __resolveType: "always" } });
     let offline = false;
@@ -1002,7 +1002,9 @@ describe("design decisions", () => {
     expect(await cms.update()).toEqual({ updated: false });
     const client = cms.forRelease();
     expect(await client.revision()).toBe(revision);
-    expect(await client.resolve("X")).toEqual([true, null]); // its body, held by hash
+    const [value, error] = await client.resolve("X");
+    expect(value).toBeNull();
+    expect(error?.code).toBe("LOADER_FAILED");
   });
 
   it("dd-14: a cold start with the CDN unreachable answers LOADER_FAILED; the site decides what to render", async () => {

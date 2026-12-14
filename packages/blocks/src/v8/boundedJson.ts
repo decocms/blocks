@@ -18,17 +18,7 @@ export async function readBoundedJson(
   label: string,
   maxBytes: number,
 ): Promise<unknown> {
-  return (await readBoundedJsonSized(response, label, maxBytes)).value;
-}
-
-/** `readBoundedJson`, plus the length of the JSON text (what a byte-bounded cache counts). */
-export async function readBoundedJsonSized(
-  response: Response,
-  label: string,
-  maxBytes: number,
-): Promise<{ value: unknown; bytes: number }> {
-  const text = await readBoundedText(response, label, maxBytes);
-  return { value: JSON.parse(text), bytes: text.length };
+  return JSON.parse(await readBoundedText(response, label, maxBytes));
 }
 
 async function readBoundedText(

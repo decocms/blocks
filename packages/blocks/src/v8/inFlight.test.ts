@@ -1,16 +1,14 @@
 // @vitest-environment node
 /**
- * Shared fetches outlive the request that started them (see ./blockStore.ts):
- * on a runtime that stops a request's I/O with its response (Cloudflare
- * Workers), a body one request only prefetched must still reach the next
- * request that needs it, and a fetch whose request went away is never
- * awaited forever.
+ * Requests on a runtime that stops a request's I/O with its response
+ * (Cloudflare Workers): block fetches are never shared across requests, so a
+ * fetch whose request went away is never awaited by another one; the next
+ * request that needs the body fetches it itself. (Draft reads under one
+ * release check are shared, and kept alive.)
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BlockStore } from "./blockStore";
 import { createCMS, resetForTests } from "./cms";
-import { ContentUnavailableError } from "./errors";
 import { matchRoute } from "./matchRoute";
 import { docsBlocks, fakeDelivery, fakeStudio } from "./testFixtures";
 import type { Blocks } from "./types";
@@ -161,7 +159,7 @@ describe("a prefetch whose request ended first", () => {
     expect(await within(runtime.serve(() => page(cms, "/p/b")))).toBe("product");
   });
 
-  it("with nothing to keep it alive, the next request fails that block after the deadline, and the one after fetches again", async () => {
+  it("with nothing to keep it alive, the next request never waits on the orphaned fetch: it fetches its own", async () => {
     const api = fakeDelivery();
     await api.publish(site());
     const runtime = fakeRuntime(api, { waitUntil: false });
@@ -170,11 +168,6 @@ describe("a prefetch whose request ended first", () => {
     const release = api.hold(key);
     expect(await runtime.serve(() => page(cms, "/shirts"))).toBe("302");
     release();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const second = runtime.serve(() => page(cms, "/nope"));
-    await vi.advanceTimersByTimeAsync(11_000);
-    expect(await second).toMatch(/^error: .*no answer within 11000 ms/);
-    vi.useRealTimers();
     expect(await within(runtime.serve(() => page(cms, "/nope")))).toBe("catch-all");
     expect(api.keys().filter((k) => k === key)).toHaveLength(2);
   });
@@ -224,70 +217,5 @@ describe("a draft read whose request ended first", () => {
       return note?.text;
     });
     expect(await within(second)).toBe("draft");
-  });
-});
-
-describe("the block store's in-flight fetches", () => {
-  /** A fetch per call that settles only when the test says so. */
-  function controlled() {
-    const calls: { hash: string; resolve: (body: unknown) => void }[] = [];
-    const store = new BlockStore(
-      (hash) =>
-        new Promise((resolve) => {
-          calls.push({ hash, resolve: (body) => resolve({ body, bytes: 1 }) });
-        }),
-      100,
-      50,
-    );
-    return { store, calls };
-  }
-
-  it("a request joining a fetch that never settles fails with a timeout once its deadline passes", async () => {
-    const { store, calls } = controlled();
-    void store.get("h", "orphan").catch(() => {}); // its request goes away
-    const joined = store.get("h", "orphan");
-    await expect(joined).rejects.toBeInstanceOf(ContentUnavailableError);
-    await expect(joined).rejects.toMatchObject({ reason: "timeout" });
-    // Dropped from the map: the next read starts its own fetch.
-    const again = store.get("h", "orphan");
-    expect(calls).toHaveLength(2);
-    calls[1]!.resolve({ ok: true });
-    await expect(again).resolves.toEqual({ ok: true });
-  });
-
-  it("a fetch already past its deadline is dropped and fetched again at once", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const { store, calls } = controlled();
-    void store.get("h", "orphan").catch(() => {});
-    vi.setSystemTime(Date.now() + 60);
-    const fresh = store.get("h", "orphan");
-    expect(calls).toHaveLength(2);
-    calls[1]!.resolve("body");
-    await expect(fresh).resolves.toBe("body");
-    // The late answer of the first fetch neither throws nor undoes anything.
-    calls[0]!.resolve("late");
-    expect(await store.get("h", "orphan")).toBe("body");
-  });
-
-  it("a request joining within the deadline shares the one fetch", async () => {
-    const { store, calls } = controlled();
-    const first = store.get("h", "n");
-    const second = store.get("h", "n");
-    expect(calls).toHaveLength(1);
-    calls[0]!.resolve("body");
-    await expect(Promise.all([first, second])).resolves.toEqual(["body", "body"]);
-  });
-
-  it("keeps each fetch it starts alive through the background hook", async () => {
-    const kept: Promise<void>[] = [];
-    (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK] = (task: () => Promise<void>) => {
-      kept.push(task());
-    };
-    const { store, calls } = controlled();
-    void store.get("h", "n");
-    void store.get("h", "n");
-    expect(kept).toHaveLength(1);
-    calls[0]!.resolve("body");
-    await expect(kept[0]).resolves.toBeUndefined();
   });
 });

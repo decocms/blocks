@@ -11,7 +11,7 @@ isolate. That is **resident** memory. A single request that holds a large body i
 
 | Holder | Size | Notes |
 |---|---|---|
-| Content, with `createCMS({ site })` | The release index (`latest.json`, at most 16 MiB) and the previous one; block bodies in an LRU bounded at 32 MiB of JSON text; up to three old revisions' indexes when Studio previews them | Not in the bundle: fetched from the delivery CDN at runtime. Parsed objects take more heap than their JSON text |
+| Content, with `createCMS({ site })` | The release index (`latest.json`, at most 16 MiB) and the previous one; block bodies only for the request that fetched them (never cached across requests); up to three old revisions' indexes when Studio previews them | Not in the bundle: fetched from the delivery CDN at runtime. Parsed objects take more heap than their JSON text |
 | Content without `site` (`content` from `.deco/blocks.gen`) | The whole content module | Bundled, so resident in every isolate |
 | Your module scope | Anything you import or build at top level | Large JSON or CSV imports, generated tables, unbounded `Map` caches |
 | One request | Whatever it buffers | `await response.text()` on a proxied sitemap is the classic peak |

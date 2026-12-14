@@ -330,7 +330,7 @@ export class ContentStore {
     const pending = read();
     reads.set(key, pending);
     // Requests under one check share it: kept alive past the request that
-    // started it (see ./blockStore.ts), so none of them awaits it forever.
+    // started it, so none of them awaits it forever.
     keepAlive(pending);
     pending.catch(() => {
       if (this.#draftReads.get(check)?.get(key) === pending)

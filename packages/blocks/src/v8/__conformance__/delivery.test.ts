@@ -277,9 +277,8 @@ function hugeBody(mb: number) {
 }
 
 /**
- * The title the current index serves once its bodies are warm. The first read
- * after a publish may still pin the previous index (the page is in memory
- * there) while the new bodies are fetched in the background (A-19).
+ * The title the current index serves. (Requests always pin the current
+ * index; any background work is still awaited, so this holds either way.)
  */
 const currentTitle = async (cms: ReturnType<typeof createCMS>) => {
   // The first read's background work (that warm) runs through the host hook,
@@ -390,7 +389,7 @@ describe("content-delivery", () => {
     expect(sdk).not.toMatch(/schemaHash|committedAt|publishedAt/);
   });
 
-  it("CD-10: an unchanged latest.json is a 304, and a body it holds is never downloaded again", async () => {
+  it("CD-10: an unchanged latest.json is a 304; bodies are never held in the isolate, each request fetches its own", async () => {
     const api = await deliveryApi();
     const cms = createCMS({ blocks: docsBlocks(), site: SITE });
     expect(await titleOf(cms.forRelease())).toBe("Sunny!");
@@ -399,7 +398,7 @@ describe("content-delivery", () => {
     expect((await api.fetch.mock.results.at(-1)?.value)?.status).toBe(304);
     expect(api.requests.at(-1)?.headers["if-none-match"]).toBeDefined();
     expect(await titleOf(cms.forRelease())).toBe("Sunny!");
-    expect(api.assetFetches()).toBe(1);
+    expect(api.assetFetches()).toBe(2); // through the HTTP/CDN cache, not an isolate cache
   });
 
   it("CD-11: a failing or malformed latest.json keeps the last good index; a body that can't be fetched fails that block alone", async () => {
@@ -432,17 +431,15 @@ describe("content-delivery", () => {
     const cms = createCMS({ blocks: docsBlocks(), site: SITE });
     await api.publish(a);
     await cms.update();
-    expect(await currentTitle(cms)).toBe("A"); // A's body, held by its hash from now on
+    expect(await currentTitle(cms)).toBe("A");
     await api.publish(b);
     await cms.update();
     expect(await currentTitle(cms)).toBe("B");
     const rollback = revisionIdOf(await sha256Hex("rollback to A"));
-    const before = api.assetFetches();
     await api.rollback(a, rollback);
     expect(await cms.update()).toEqual({ updated: true });
     expect(await titleOf(cms.forRelease())).toBe("A");
     expect(await cms.forRelease().revision()).toBe(rollback);
-    expect(api.assetFetches() - before).toBe(0); // A's body is still held, by its hash
     // A stale CDN answer (B again, under its old sequence) never moves the isolate back.
     await api.publish(b, { sequence: 3 });
     expect(await cms.update()).toEqual({ updated: false });

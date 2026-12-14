@@ -22,11 +22,9 @@ So a publish shows on a given isolate within about 70 s, without a deploy.
 ## Blocks
 
 - A request walks the routes and references in the index, then fetches the bodies it needs by hash
-  (`blocks/<hash>.json`) in one parallel wave. A body never changes, so it is cached per isolate in an
-  LRU of 32 MiB of JSON. Concurrent requests share one fetch per hash.
+  (`blocks/<hash>.json`) in one parallel wave. A body never changes, so the HTTP/CDN cache serves
+  repeats; nothing is cached in the isolate. A request fetches each hash once and drops it when it ends.
 - Each request pins the index it started with.
-- Right after a publish, a page whose new blocks aren't cached yet is served from the previous index
-  while they load in the background. The next request gets the new content.
 - An index or a body over 16 MiB is refused.
 
 ## Drafts and old releases

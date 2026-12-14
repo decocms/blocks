@@ -11,7 +11,7 @@ how to roll back each layer.
 - The first client of an isolate loads the release index (10 s per fetch). Until a load succeeds, reads fail with a `ContentUnavailableError` cause. Test a cold start: the first request after a deploy must render.
 - Each isolate checks for a newer release every `interval` (default 60 000 ms, minimum 5 000 ms, plus or minus up to 1 s), at an idle moment, in the background. So with the default a publish shows up within about a minute per isolate (set `interval: 5_000` for about 5 s), and the first request after the interval may still render the previous release. Tell the content team; the old stack may have felt instant.
 - A draft request checks for the latest release first (once per request), so a draft preview builds on what was published a moment ago.
-- Block bodies are fetched by hash and kept in a per-isolate LRU bounded at 32 MB of JSON text. A hash always means the same body, so nothing there is invalidated.
+- Block bodies are fetched by hash (`blocks/<hash>.json`) through the delivery CDN for every request that needs them; a request fetches each hash once and drops it when it ends. Nothing is cached in the isolate: a hash is immutable, so the HTTP/CDN cache serves repeats.
 - Without `site`, content is the module `deco content` writes (`.deco/blocks.gen.ts`), bundled into the worker, and every content change needs a deploy. Large content in the bundle costs memory on every isolate ([worker-runtime.md](./worker-runtime.md#memory-128-mb-per-isolate)).
 
 Setting `site` and `token` (and the `DECO_SITE` / `DECO_SITE_TOKEN` values a

@@ -2,7 +2,7 @@
 /**
  * One request on the content-addressed layout (contract §3.4): `routes()`,
  * `redirects()`, `prefetch()`, one parallel wave per request, the pin of one
- * index and its bodies, the previous-index rule, per-section failures.
+ * index and its bodies (for that request only), per-section failures.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCMS, resetForTests } from "./cms";
@@ -145,30 +145,30 @@ describe("one wave per request", () => {
     expect(api.keys()).not.toContain(blockKey(api, "unrelated"));
   });
 
-  it("a warm isolate makes no block request at all", async () => {
+  it("nothing is retained across requests: each request fetches its wave through the client again", async () => {
     const api = cdn();
     await api.publish(site());
     const cms = createCMS({ blocks: blocks(), site: SITE });
     await request(cms);
-    const before = api.blockFetches();
-    const c = cms.forRelease();
-    c.prefetch("home");
-    await c.redirects();
-    await c.resolve("home");
-    expect(api.blockFetches()).toBe(before);
+    const first = api.blockFetches();
+    expect(first).toBe(6);
+    await request(cms);
+    expect(api.blockFetches()).toBe(2 * first);
   });
 
-  it("a name read at run time costs one awaited fetch, then it is cached", async () => {
+  it("a name read at run time costs one awaited fetch per request, however often it is read", async () => {
     const api = cdn();
     await api.publish(site());
     const cms = createCMS({ blocks: blocks(), site: SITE });
     await cms.forRelease().resolve("home");
     expect(api.keys()).not.toContain(blockKey(api, "unrelated"));
-    const [value] = await cms.forRelease().resolve<{ text: string }>("unrelated");
+    const c = cms.forRelease();
+    const [value] = await c.resolve<{ text: string }>("unrelated");
     expect(value?.text).toBe("never fetched");
+    await c.resolve("unrelated");
     expect(api.keys().filter((k) => k === blockKey(api, "unrelated"))).toHaveLength(1);
     await cms.forRelease().resolve("unrelated");
-    expect(api.keys().filter((k) => k === blockKey(api, "unrelated"))).toHaveLength(1);
+    expect(api.keys().filter((k) => k === blockKey(api, "unrelated"))).toHaveLength(2);
   });
 
   it("an unfetchable block fails only its section: LOADER_FAILED, cause ContentUnavailableError", async () => {
@@ -198,7 +198,7 @@ describe("one wave per request", () => {
     const api = cdn();
     await api.publish(site());
     const cms = createCMS({ blocks: blocks(), site: SITE });
-    await cms.forRelease().resolve("unrelated"); // its body is now cached
+    await cms.forRelease().resolve("unrelated"); // its body was fetched once
     const { unrelated: _gone, ...rest } = site();
     await api.publish(rest);
     await cms.update();
@@ -207,37 +207,21 @@ describe("one wave per request", () => {
   });
 });
 
-describe("the previous-index rule", () => {
-  it("serves on the previous index while the new blocks load in the background, then on the new one", async () => {
+describe("after a publish", () => {
+  it("the next request pins the new index at once: there is no isolate cache to warm", async () => {
     const api = cdn();
     await api.publish(site("One"));
     const cms = createCMS({ blocks: blocks(), site: SITE });
-    expect((await cms.forRelease().resolve<{ text: string }>("header"))[0]?.text).toBe("One");
-    await request(cms); // the old index's subtree is cached
+    await request(cms);
     await api.publish(site("Two"));
     expect(await cms.update()).toEqual({ updated: true });
-    const release = api.hold(blockKey(api, "header"));
-
-    const during = cms.forRelease();
-    during.prefetch("home");
-    const [header] = await during.resolve<{ text: string }>({ __resolveType: "header" });
-    expect(header?.text).toBe("One"); // no wait on the publish
-    expect(await during.revision()).toBe(revisionId(1));
-    // The new header was asked for in the background.
-    await settle();
-    expect(api.keys()).toContain(blockKey(api, "header"));
-
-    release();
-    await settle();
-    const after = cms.forRelease();
-    after.prefetch("home");
-    expect((await after.resolve<{ text: string }>({ __resolveType: "header" }))[0]?.text).toBe(
-      "Two",
-    );
-    expect(await after.revision()).toBe(revisionId(2));
+    const c = cms.forRelease();
+    c.prefetch("home");
+    expect((await c.resolve<{ text: string }>({ __resolveType: "header" }))[0]?.text).toBe("Two");
+    expect(await c.revision()).toBe(revisionId(2));
   });
 
-  it("waits for the new index when the previous one's subtree isn't cached either", async () => {
+  it("serves the new index when the old one's bodies were never read", async () => {
     const api = cdn();
     await api.publish(site("One"));
     const cms = createCMS({ blocks: blocks(), site: SITE });
@@ -249,7 +233,7 @@ describe("the previous-index rule", () => {
     expect((await c.resolve<{ text: string }>({ __resolveType: "header" }))[0]?.text).toBe("Two");
   });
 
-  it("a draft never uses the previous index: it waits for the hashes its overlay names", async () => {
+  it("a draft reads the current index plus the hashes its overlay names", async () => {
     const api = cdn();
     const studio = fakeStudio();
     vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) =>
@@ -270,11 +254,8 @@ describe("the previous-index rule", () => {
     expect(await draft.revision()).toBe(`${revisionId(2)}~9f3c1a`);
   });
 
-  it("pins the current index for a page whose path moved", () => {
-    const source: BodySource = {
-      peek: (h) => (h === "old" ? {} : undefined),
-      get: vi.fn(async () => ({})),
-    };
+  it("choosePin always pins the current index", () => {
+    const source: BodySource = { get: vi.fn(async () => ({})) };
     const index = (version: string, path: string): IndexedContent => ({
       revision: version,
       sequence: 1,
@@ -284,30 +265,31 @@ describe("the previous-index rule", () => {
       }),
       source,
     });
-    const selection = { current: index("new", "/moved"), previous: index("old", "/") };
-    expect(choosePin(selection, "home").content).toBe(selection.current);
     const same = { current: index("new", "/"), previous: index("old", "/") };
-    expect(choosePin(same, "home").content).toBe(same.previous);
+    expect(choosePin(same, "home").content).toBe(same.current);
   });
 });
 
 describe("the pin", () => {
-  it("a pinned body survives LRU eviction for the rest of the request", async () => {
-    const held = new Map<string, unknown>([["h1", { title: "pinned" }]]);
-    const get = vi.fn(async (hash: string) => ({ title: `fetched ${hash}` }));
-    const source: BodySource = { peek: (hash) => held.get(hash), get };
+  it("one fetch per hash per pin, shared by a wave and reads; a new pin fetches again", async () => {
+    let n = 0;
+    const get = vi.fn(async (hash: string) => ({ title: `fetched ${hash}`, n: ++n }));
+    const source: BodySource = { get };
     const content: IndexedContent = {
       revision: "r",
       sequence: 1,
       metaVersion: 2,
-      blocks: Object.assign(Object.create(null), { a: { version: "h1" } }),
+      blocks: Object.assign(Object.create(null), { a: { version: "h1" }, b: { version: "h1" } }),
       source,
     };
     const pin = new Pin(content);
-    await pin.wave(["a"]);
-    held.clear(); // evicted from the LRU
-    expect(await pin.body("a")).toEqual({ title: "pinned" });
-    expect(get).not.toHaveBeenCalled();
+    const wave = pin.wave(["a", "b"]);
+    const [a, b] = await Promise.all([pin.body("a"), pin.body("b"), wave]);
+    expect(a).toBe(b);
+    expect(get).toHaveBeenCalledTimes(1);
+    // A second request (pin) gets nothing from the first: it fetches through the source.
+    expect(await new Pin(content).body("a")).toEqual({ title: "fetched h1", n: 2 });
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it("the wave starts every missing fetch at once", async () => {
@@ -317,7 +299,6 @@ describe("the pin", () => {
       release = r;
     });
     const source: BodySource = {
-      peek: () => undefined,
       get: async (hash) => {
         started.push(hash);
         await gate;

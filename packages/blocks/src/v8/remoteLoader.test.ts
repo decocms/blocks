@@ -7,7 +7,6 @@
  * `If-None-Match` and adopt only a higher `sequence`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BlockStore } from "./blockStore";
 import { createCMS, resetForTests } from "./cms";
 import { ContentUnavailableError } from "./errors";
 import type { HostedSource } from "./hostedSource";
@@ -99,7 +98,7 @@ describe("the index", () => {
     expect(api.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("30 concurrent resolves on a cold CMS: one latest.json and one fetch per hash", async () => {
+  it("30 concurrent resolves on a cold CMS: one latest.json, and each request fetches its own bodies", async () => {
     const api = cdn();
     await api.publish(content());
     const release = api.hold("latest.json");
@@ -113,18 +112,13 @@ describe("the index", () => {
     const results = await pending;
     expect(results.every(([page]) => page?.name === "Home")).toBe(true);
     await settle();
-    // HomePage → SummerCard → CurrentProduct: three bodies, each fetched once.
+    // HomePage → SummerCard → CurrentProduct: three bodies, fetched once per
+    // request (no isolate cache; the CDN serves repeats).
     expect(api.keys().filter((k) => k === "latest.json")).toHaveLength(1);
-    expect(
-      api
-        .keys()
-        .filter((k) => k.startsWith("blocks/"))
-        .sort(),
-    ).toEqual(
-      ["HomePage", "SummerCard", "CurrentProduct"]
-        .map((n) => `blocks/${api.hashOf(n)}.json`)
-        .sort(),
-    );
+    for (const n of ["HomePage", "SummerCard", "CurrentProduct"]) {
+      expect(api.keys().filter((k) => k === `blocks/${api.hashOf(n)}.json`)).toHaveLength(30);
+    }
+    expect(api.keys().filter((k) => k.startsWith("blocks/"))).toHaveLength(90);
   });
 
   it("a timeout, a refused connection and an HTTP error each have their reason", async () => {
@@ -310,14 +304,17 @@ describe("polls", () => {
     expect(await source.poll()).toEqual({ updated: true });
   });
 
-  it("through createCMS: cms.update() never throws, and a CMS keeps serving while the CDN is down", async () => {
+  it("through createCMS: cms.update() never throws, and a CMS keeps its index while the CDN is down", async () => {
     const api = cdn();
     await api.publish(content("One"));
     const cms = createCMS({ blocks: docsBlocks(), site: SITE });
     expect((await cms.forRelease().resolve<{ title: string }>("SummerSEO"))[0]?.title).toBe("One");
     api.fetch.mockRejectedValue(new TypeError("fetch failed"));
     expect(await cms.update()).toEqual({ updated: false });
-    expect((await cms.forRelease().resolve<{ title: string }>("SummerSEO"))[0]?.title).toBe("One");
+    const c = cms.forRelease();
+    expect(await c.revision()).toBe(revisionId(1));
+    // Bodies aren't held in the isolate: with the CDN down that block fails alone.
+    expect((await c.resolve("SummerSEO"))[1]?.code).toBe("LOADER_FAILED");
   });
 
   it("a draft request's release check is a poll: it adopts a higher sequence for production", async () => {
@@ -352,36 +349,20 @@ describe("polls", () => {
   });
 });
 
-describe("the block store", () => {
-  it("evicts by bytes, least recently used first", async () => {
-    const sizes: Record<string, number> = { a: 40, b: 40, c: 40 };
-    const fetched: string[] = [];
-    const store = new BlockStore(async (hash) => {
-      fetched.push(hash);
-      return { body: { hash }, bytes: sizes[hash]! };
-    }, 100);
-    await store.get("a", "A");
-    await store.get("b", "B");
-    expect(store.peek("a")).toEqual({ hash: "a" }); // a is now the most recent
-    await store.get("c", "C"); // 120 bytes > 100: b goes
-    expect(store.peek("b")).toBeUndefined();
-    expect(store.peek("a")).toBeDefined();
-    expect(store.peek("c")).toBeDefined();
-    await store.get("b", "B");
-    expect(fetched).toEqual(["a", "b", "c", "b"]);
-  });
-
-  it("concurrent requests share one fetch per hash", async () => {
+describe("block bodies", () => {
+  it("are never held in the isolate: each request fetches through the client, one fetch per hash per request", async () => {
     const api = cdn();
     await api.publish(content());
     const cms = createCMS({ blocks: docsBlocks(), site: SITE });
     await cms.forRelease().revision();
+    const key = `blocks/${api.hashOf("SummerSEO")}.json`;
+    const c = cms.forRelease();
+    await Promise.all(Array.from({ length: 5 }, () => c.resolve("SummerSEO", { run: false })));
+    expect(api.keys().filter((k) => k === key)).toHaveLength(1);
     await Promise.all(
-      Array.from({ length: 20 }, () => cms.forRelease().resolve("SummerSEO", { run: false })),
+      Array.from({ length: 3 }, () => cms.forRelease().resolve("SummerSEO", { run: false })),
     );
-    expect(api.keys().filter((k) => k === `blocks/${api.hashOf("SummerSEO")}.json`)).toHaveLength(
-      1,
-    );
+    expect(api.keys().filter((k) => k === key)).toHaveLength(4);
   });
 
   it("a failed fetch (a 404 too) isn't cached: the next request fetches again", async () => {

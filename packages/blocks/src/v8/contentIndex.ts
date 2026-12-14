@@ -16,11 +16,13 @@ import { LEGACY_ALIASES } from "./builtins/legacy.ts";
 import { own } from "./json.ts";
 import type { Entry, Route, Snapshot } from "./types.ts";
 
-/** Fetches bodies by hash, shared across requests (see ./blockStore.ts). */
+/**
+ * Fetches bodies by hash. It holds nothing: every call is a fetch (through the
+ * HTTP/CDN cache), and a request's `Pin` keeps what it fetched for that
+ * request only. Never cache parsed CMS bodies across requests in the isolate.
+ */
 export interface BodySource {
-  /** The body for `hash` when this process holds it, without fetching. */
-  peek(hash: string): unknown | undefined;
-  /** The body for `hash`: held, in flight, or fetched now. Rejects with a `ContentUnavailableError`. */
+  /** The body for `hash`, fetched now. Rejects with a `ContentUnavailableError`. */
   get(hash: string, name: string): Promise<unknown>;
 }
 

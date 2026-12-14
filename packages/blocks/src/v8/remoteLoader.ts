@@ -19,10 +19,11 @@
  *   that was current is kept as the previous one (one only). A failed poll
  *   keeps the held index.
  * - **Blocks.** `sites/<site>/blocks/<hash>.json`, immutable, fetched with
- *   plain `fetch()` (it reads through the CDN cache) when a request needs one,
- *   into an LRU per isolate keyed by hash and bounded by bytes (32 MiB of
- *   JSON text). Concurrent requests share one fetch per hash; a failed fetch
- *   (a 404 included) isn't kept.
+ *   plain `fetch()` when a request needs one. The cache is HTTP's: the
+ *   delivery CDN (and the runtime's subrequest cache in front of it) serves
+ *   repeat reads of an immutable hash. Nothing is held in the isolate across
+ *   requests: one request's `Pin` dedupes its own fetches and drops them with
+ *   the request. A failed fetch (a 404 included) fails that request only.
  * - **Revisions by id** (`cms.client({ version: <id> })`): the
  *   `revisions/<id>/index.json` of that revision, read on first use and kept,
  *   three at a time, since a revision never changes. Bodies by hash as usual.
@@ -40,11 +41,10 @@
 
 import { keepAlive } from "./background.ts";
 import type { BlockIndex, BlockMeta, IndexEntry } from "./blockMeta.ts";
-import { BlockStore, type FetchedBody } from "./blockStore.ts";
-import { readBoundedJson, readBoundedJsonSized, timeoutSignal } from "./boundedJson.ts";
+import { readBoundedJson, timeoutSignal } from "./boundedJson.ts";
 import { BoundedMap } from "./boundedMap.ts";
 import { PEEK_RELEASE, peekRelease } from "./content.ts";
-import type { IndexedContent } from "./contentIndex.ts";
+import type { BodySource, IndexedContent } from "./contentIndex.ts";
 import { ContentUnavailableError, errors } from "./errors.ts";
 import {
   HOSTED,
@@ -99,7 +99,7 @@ class RemoteLoader implements Loader, HostedSource {
   readonly [HOSTED] = true as const;
   readonly #site: string;
   readonly interval: number | undefined;
-  readonly blocks: BlockStore;
+  readonly blocks: BodySource;
   /** The index this process holds; `undefined` until the first load succeeds. */
   #current: { content: IndexedContent; etag: string | null } | undefined;
   #previous: IndexedContent | undefined;
@@ -119,7 +119,7 @@ class RemoteLoader implements Loader, HostedSource {
   constructor(options: { site: string; interval?: number }) {
     this.#site = options.site;
     this.interval = options.interval;
-    this.blocks = new BlockStore((hash, name) => this.#fetchBlock(hash, name));
+    this.blocks = { get: (hash, name) => this.#fetchBlock(hash, name) };
   }
 
   /** Hosted content is read lazily, by index and hash; there is no whole snapshot to load. */
@@ -312,7 +312,7 @@ class RemoteLoader implements Loader, HostedSource {
   }
 
   /** `blocks/<hash>.json`. */
-  async #fetchBlock(hash: string, name: string): Promise<FetchedBody> {
+  async #fetchBlock(hash: string, name: string): Promise<unknown> {
     const label = `block "${name}" (${hash})`;
     if (!HASH_RE.test(hash)) throw new ContentUnavailableError("format", `${label}: not a hash`);
     const response = await request(
@@ -320,8 +320,7 @@ class RemoteLoader implements Loader, HostedSource {
       label,
     );
     try {
-      const { value, bytes } = await readBoundedJsonSized(response, label, MAX_BLOCK_BYTES);
-      return { body: value, bytes };
+      return await readBoundedJson(response, label, MAX_BLOCK_BYTES);
     } catch (error) {
       throw unavailable(label, error, "format");
     }
