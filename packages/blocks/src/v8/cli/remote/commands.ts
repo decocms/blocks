@@ -719,7 +719,14 @@ export async function publish(
 
 export async function drafts(
   ctx: RemoteContext,
-  options: { action: string | undefined; name: string | null },
+  options: {
+    action: string | undefined;
+    name: string | null;
+    /** `new --preview=<url>`, `preview <name> <url>`: the draft's own preview address. */
+    preview?: string | null;
+    /** `preview <name> --reset`: back to the site's preview address. */
+    reset?: boolean;
+  },
 ): Promise<Outcome> {
   const { studio } = services(ctx);
   const need = () => {
@@ -737,12 +744,32 @@ export async function drafts(
       return ok({ drafts: rows });
     }
     case "new": {
-      const draft = await studio.ensureDraft(need());
+      let draft = await studio.ensureDraft(need());
       ctx.reporter.info(
         draft.created ? `created draft ${draft.name}` : `draft ${draft.name} already exists`,
       );
+      if (options.preview) {
+        await studio.setDraftPreview(draft.name, options.preview);
+        draft = { ...(await studio.resolveDraft(draft.name)), created: draft.created };
+      }
       if (draft.previewUrl) ctx.reporter.info(`preview: ${draft.previewUrl}`);
       return ok({ draft });
+    }
+    case "preview": {
+      const name = need();
+      if (options.reset === true && options.preview)
+        throw usageError("deco drafts preview takes a URL or --reset, not both");
+      if (options.reset !== true && !options.preview)
+        throw usageError("deco drafts preview needs a URL, or --reset for the site's address");
+      await studio.setDraftPreview(name, options.reset ? null : options.preview!);
+      // One read gives both the address and the link, so the two always agree.
+      const draft = await studio.resolveDraft(name);
+      const own = draft.previewServerUrl ?? null;
+      ctx.reporter.info(
+        own ? `draft ${name} previews on ${own}` : `draft ${name} previews on the site's address`,
+      );
+      if (draft.previewUrl) ctx.reporter.info(`preview: ${draft.previewUrl}`);
+      return ok({ draft: name, previewServerUrl: own, previewUrl: draft.previewUrl });
     }
     case "discard": {
       const name = need();
@@ -762,7 +789,7 @@ export async function drafts(
     }
     default:
       throw usageError(
-        `deco drafts needs list, new <name>, discard <name> or url <name>${options.action ? `, not "${options.action}"` : ""}`,
+        `deco drafts needs list, new <name>, discard <name>, url <name> or preview <name> <url | --reset>${options.action ? `, not "${options.action}"` : ""}`,
       );
   }
 }
@@ -823,7 +850,10 @@ export async function remoteBlocks(
   return { label: describeSource(source), blocks: toMap(source.blocks) };
 }
 
-export async function schemaPush(ctx: RemoteContext): Promise<Outcome> {
+export async function schemaPush(
+  ctx: RemoteContext,
+  options: { draft?: string | null } = {},
+): Promise<Outcome> {
   const { studio } = services(ctx);
   let text: string;
   try {
@@ -838,9 +868,14 @@ export async function schemaPush(ctx: RemoteContext): Promise<Outcome> {
       code: "invalid_schema",
     });
   }
-  const result = await studio.pushSchema(text);
+  const draft = options.draft ?? null;
+  const result = await studio.pushSchema(text, draft);
   ctx.reporter.info(
-    `pushed .deco/schema.gen.json (${result.blocksMajor === 8 ? "a v8 schema" : "not a v8 schema"})`,
+    `pushed .deco/schema.gen.json${draft === null ? "" : ` to draft ${draft}`} (${result.blocksMajor === 8 ? "a v8 schema" : "not a v8 schema"})`,
   );
-  return ok({ etag: result.etag, blocksMajor: result.blocksMajor });
+  return ok({
+    etag: result.etag,
+    blocksMajor: result.blocksMajor,
+    ...(draft === null ? {} : { draft }),
+  });
 }

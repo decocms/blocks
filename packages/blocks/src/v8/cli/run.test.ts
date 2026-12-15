@@ -56,7 +56,7 @@ describe("flags", () => {
     [["--root"], "check", /--root needs a value/],
     [["extra"], "check", /unexpected argument "extra"/],
     [["--watch=yes"], "schema", /--watch takes no value/],
-    [["new", "pdp", "more"], "drafts", /unexpected argument "more"/],
+    [["preview", "pdp", "https://x.app", "more"], "drafts", /unexpected argument "more"/],
     [["--force=yes"], "pull", /--force takes no value/],
     [["extra"], "content", /unexpected argument "extra"/],
     [["--watch=yes"], "content", /--watch takes no value/],

@@ -46,6 +46,8 @@ export interface Draft {
   etag: string | null;
   pointer: string | null;
   previewUrl: string | null;
+  /** The draft's own preview address (deco Editor), when it does not preview on the site's. */
+  previewServerUrl?: string | null;
 }
 
 export interface DraftRow {
@@ -54,6 +56,8 @@ export interface DraftRow {
   createdBy: string;
   via: string;
   createdAt: string;
+  /** The draft's own preview address (deco Editor), when it has one. */
+  previewServerUrl?: string | null;
 }
 
 /** A Releases row (contract §4.10); an `unreadable` one has no `meta`. */
@@ -351,13 +355,32 @@ export class Studio {
   }
 
   /** `deco schema push`: the site's schema (`schema.json`, what `schema.get` reads). `text` is a JSON object. */
-  async pushSchema(text: string): Promise<{ etag: string; blocksMajor: number | null }> {
+  /** The site's schema, or with `draft` only that draft's (the deco Editor's `schema.get` of it reads it). */
+  async pushSchema(
+    text: string,
+    draft: string | null = null,
+  ): Promise<{ etag: string; blocksMajor: number | null }> {
     return (
       await this.#request(
         "PUT",
-        "/schema",
+        draft === null ? "/schema" : `${Studio.draftPath(draft)}/schema`,
         { bytes: text },
-        { name: "push_schema", args: { schema: JSON.parse(text) } },
+        {
+          name: "push_schema",
+          args: { schema: JSON.parse(text), ...(draft === null ? {} : { draft }) },
+        },
+      )
+    ).json;
+  }
+
+  /** Set the draft's own preview address (deco Editor), or `null` to preview it on the site's again. */
+  async setDraftPreview(name: string, previewServerUrl: string | null): Promise<DraftRow> {
+    return (
+      await this.#request(
+        "PATCH",
+        Studio.draftPath(name),
+        { json: { previewServerUrl } },
+        { name: "update_draft", args: { draft: name, previewServerUrl } },
       )
     ).json;
   }

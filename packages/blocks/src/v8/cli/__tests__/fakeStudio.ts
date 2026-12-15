@@ -43,6 +43,10 @@ export interface FakeDraft {
   createdAt: string;
   /** `null` until the object exists. */
   etag: string | null;
+  /** The deco Editor's own preview address of the draft, when set. */
+  previewServerUrl?: string | null;
+  /** The deco Editor's own schema of the draft (`deco schema push --draft`), when pushed. */
+  schema?: string | null;
   body: { set: Blocks; delete: string[]; editors: Record<string, { userId: string; at: number }> };
 }
 
@@ -179,7 +183,10 @@ export async function startFakeStudio(): Promise<FakeStudio> {
       createdAt: draft.createdAt,
       etag: draft.etag,
       pointer,
-      previewUrl: pointer ? `https://www.store.test/?__draft=${encodeURIComponent(pointer)}` : null,
+      previewUrl: pointer
+        ? `${draft.previewServerUrl ?? "https://www.store.test"}/?__draft=${encodeURIComponent(pointer)}`
+        : null,
+      ...(draft.previewServerUrl ? { previewServerUrl: draft.previewServerUrl } : {}),
     };
   };
 
@@ -477,7 +484,12 @@ export async function startFakeStudio(): Promise<FakeStudio> {
             args.message === undefined ? {} : { message: args.message },
           ],
           list_releases: ["GET", "/releases", undefined],
-          push_schema: ["PUT", "/schema", args.schema],
+          push_schema: ["PUT", `${d}/schema`, args.schema],
+          update_draft: [
+            "PATCH",
+            d,
+            args.previewServerUrl === undefined ? {} : { previewServerUrl: args.previewServerUrl },
+          ],
         };
         const m = mapped[tool.name];
         if (!m) return send(404, { error: `Unknown tool: ${tool.name}` });
@@ -551,6 +563,23 @@ export async function startFakeStudio(): Promise<FakeStudio> {
         const draft = state.drafts.get(segments[1]!);
         if (!draft) return send(404, { error: "no such draft", code: "draft_not_found" });
         if (segments.length === 2 && method === "GET") return send(200, draftAnswer(draft));
+        if (segments.length === 2 && method === "PATCH") {
+          const patch = JSON.parse(reqBody || "{}");
+          if (patch.previewServerUrl !== undefined) draft.previewServerUrl = patch.previewServerUrl;
+          const { name, slug, createdBy, via, createdAt } = draft;
+          return send(200, {
+            name,
+            slug,
+            createdBy,
+            via,
+            createdAt,
+            previewServerUrl: draft.previewServerUrl ?? null,
+          });
+        }
+        if (segments[2] === "schema" && method === "PUT") {
+          draft.schema = reqBody;
+          return send(200, { etag: "draftschemaetag", blocksMajor: 8, draft: draft.name });
+        }
         if (segments.length === 2 && method === "DELETE") {
           state.drafts.delete(draft.name);
           return send(200, { discarded: true });

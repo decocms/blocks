@@ -732,6 +732,54 @@ describe("deco drafts and releases", () => {
     expect((await deco(["drafts", "new"])).code).toBe(64);
   });
 
+  it("drafts new --preview and drafts preview set the draft's own preview address; --reset goes back", async () => {
+    const made = await deco([
+      "drafts",
+      "new",
+      "pr-928",
+      "--preview=https://pr-928.store.app",
+      "--json",
+    ]);
+    expect(made.code).toBe(0);
+    expect(made.json.draft.previewUrl).toMatch(
+      new RegExp(`^${"https://pr-928.store.app/?__draft=".replace(/[.?]/g, "\\$&")}`),
+    );
+    const moved = await deco([
+      "drafts",
+      "preview",
+      "pr-928",
+      "https://pr-928-b.store.app",
+      "--json",
+    ]);
+    expect(moved.json).toMatchObject({
+      ok: true,
+      draft: "pr-928",
+      previewServerUrl: "https://pr-928-b.store.app",
+    });
+    expect(moved.json.previewUrl).toMatch(
+      new RegExp(`^${"https://pr-928-b.store.app/?__draft=".replace(/[.?]/g, "\\$&")}`),
+    );
+    const reset = await deco(["drafts", "preview", "pr-928", "--reset", "--json"]);
+    const patch = studio.requests.filter((q) => q.path.endsWith("/tools/update_draft")).at(-1)!;
+    expect(JSON.parse(patch.body)).toEqual({ draft: "pr-928", previewServerUrl: null });
+    expect(reset.json).toMatchObject({ ok: true, previewServerUrl: null });
+    expect(reset.json.previewUrl).toMatch(
+      new RegExp(`^${"https://www.store.test/?__draft=".replace(/[.?]/g, "\\$&")}`),
+    );
+    expect((await deco(["drafts", "preview", "pr-928"])).code).toBe(64);
+    expect((await deco(["drafts", "preview", "pr-928", "https://x.app", "--reset"])).code).toBe(64);
+    expect((await deco(["drafts", "url", "pr-928", "--preview=https://x.app"])).code).toBe(64);
+    expect((await deco(["drafts", "url", "pr-928", "extra"])).code).toBe(64);
+    expect((await deco(["drafts", "new", "bad-url", "--preview=ftp://x"])).code).toBe(64);
+    expect((await deco(["drafts", "new", "bad-url", "--preview="])).code).toBe(64);
+    expect(
+      (await deco(["drafts", "list", "--json"])).json.drafts.some(
+        (d: { name: string }) => d.name === "bad-url",
+      ),
+    ).toBe(false);
+    expect((await deco(["drafts", "new", "x", "--reset"])).code).toBe(64);
+  });
+
   it("releases lists a page and prints the next cursor", async () => {
     studio.release({ a: hero("1") });
     studio.release({ a: hero("2") });
@@ -808,6 +856,28 @@ describe("deco schema push and the token", () => {
     fs.rmSync(path.join(fixture.root, ".deco/schema.gen.json"));
     expect((await deco(["schema", "push"])).code).toBe(1);
     expect((await deco(["schema", "pull"])).code).toBe(64);
+  });
+
+  it("--draft sends the schema to that draft only (push_schema with draft)", async () => {
+    fixture.write(".deco/schema.gen.json", '{"blocksMajor":8,"v":"pr"}');
+    expect((await deco(["drafts", "new", "feature/x"])).code).toBe(0);
+    const r = await deco(["schema", "push", "--draft=feature/x", "--json"]);
+    expect(r.code).toBe(0);
+    expect(r.json).toEqual({
+      ok: true,
+      etag: "draftschemaetag",
+      blocksMajor: 8,
+      draft: "feature/x",
+    });
+    const put = studio.requests.at(-1)!;
+    expect(put.path).toBe(`/editor/api/cli/v1/${ORG}/${SITE}/tools/push_schema`);
+    expect(JSON.parse(put.body)).toEqual({
+      schema: { blocksMajor: 8, v: "pr" },
+      draft: "feature/x",
+    });
+    expect(studio.schema).toBeNull();
+    expect((await deco(["schema", "push", "--draft=nope"])).code).toBe(1);
+    expect((await deco(["schema", "--draft=x"])).code).toBe(64);
   });
 
   it("without DECO_TOKEN, runs npx decocms auth token --target=<DECO_STUDIO_URL>", async () => {
