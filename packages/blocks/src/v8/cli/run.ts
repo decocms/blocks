@@ -57,9 +57,10 @@ const COMMANDS: Record<string, CommandSpec> = {
     flags: { ...DRAFT, message: "string" },
   },
   drafts: {
-    usage: "deco drafts   list | new <name> | discard <name> | url <name>",
-    flags: {},
-    positionals: 2,
+    usage:
+      "deco drafts   list | new <name> [--preview=<url>] | discard <name> | url <name>\n  deco drafts preview <name> <url> | --reset",
+    flags: { preview: "string", reset: "boolean" },
+    positionals: 3,
   },
   releases: { usage: "deco releases [--cursor=<cursor>]", flags: { cursor: "string" } },
   check: {
@@ -71,8 +72,8 @@ const COMMANDS: Record<string, CommandSpec> = {
     flags: { watch: "boolean" },
   },
   schema: {
-    usage: "deco schema   [--watch | --check]\n  deco schema push",
-    flags: { watch: "boolean", check: "boolean" },
+    usage: "deco schema   [--watch | --check]\n  deco schema push [--draft=<name>]",
+    flags: { ...DRAFT, watch: "boolean", check: "boolean" },
     positionals: 1,
   },
   skills: {
@@ -94,7 +95,11 @@ Commands:
   push      save the blocks changed since the pull into a draft as one change (deletes with
             --prune); prints its preview link
   publish   make a draft live (prints its changes first)
-  drafts    list, create, discard a draft, or print its preview link
+  drafts    list, create, discard a draft, or print its preview link.
+            Rarely needed: --preview / drafts preview point ONE draft at a pull request's
+            deploy preview, only when a developer must see that PR's schema change in a
+            draft. Do not pass a URL otherwise: drafts preview on the site's address
+            (--reset goes back to it)
   releases  list the published revisions, newest first, 50 a page
   check     check that the content fits the schema (production; or a draft, or a revision;
             with no DECO_SITE set anywhere, the saved blocks in .deco/blocks)
@@ -102,7 +107,8 @@ Commands:
             a site: createCMS({ blocks, content }))
   schema    turn the types in .deco/index.ts into .deco/schema.gen.json
             (--check: write nothing, fail when the file is out of date; for CI)
-            schema push: upload it to the deco Editor so it can draw forms (CI, on deploys)
+            schema push: upload it to the deco Editor so it can draw forms (CI, on deploys;
+            --draft=<name>: only that draft's, for a pull request's new sections)
   skills    skills install: copy the agent skills of this @decocms/blocks into the site,
             one folder per skill in .claude/skills (or --dir, relative to the folder that
             contains .deco/); replaces those folders, leaves other skills alone; offline
@@ -224,6 +230,22 @@ const stderrReporter: Reporter = {
 function stringFlag(flags: ParsedFlags, name: string): string | null {
   const value = flags[name];
   return typeof value === "string" ? value : null;
+}
+
+/**
+ * A draft's preview address: an http(s) URL with no user or password, kept as its origin (what the deco Editor keeps).
+ * Checked before any request, so `drafts new --preview=<bad>` creates nothing.
+ */
+function checkPreviewUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw usageError(`"${value}" is not a URL (use https://…, or --reset for the site's address)`);
+  }
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password)
+    throw usageError(`"${value}": a preview address is http(s), with no user or password`);
+  return url.origin;
 }
 
 /** Run one `deco` invocation; returns the exit code. */
@@ -348,9 +370,21 @@ async function runCommand(
       });
     case "drafts": {
       const name = positionals[1] ?? null;
+      const action = positionals[0];
+      // `preview <name> <url>` is the only action with a third word.
+      if (positionals[2] !== undefined && action !== "preview")
+        throw usageError(`unexpected argument "${positionals[2]}"\n${COMMANDS.drafts!.usage}`);
+      if (stringFlag(flags, "preview") !== null && action !== "new")
+        throw usageError("--preview goes with deco drafts new");
+      if (flags.reset === true && action !== "preview")
+        throw usageError("--reset goes with deco drafts preview");
+      const rawPreview =
+        action === "preview" ? (positionals[2] ?? null) : stringFlag(flags, "preview");
       return drafts(remote(), {
-        action: positionals[0],
+        action,
         name: name === null ? null : checkDraftName(name),
+        preview: rawPreview === null ? null : checkPreviewUrl(rawPreview),
+        reset: flags.reset === true,
       });
     }
     case "releases":
@@ -403,8 +437,11 @@ async function runCommand(
           throw usageError(`unexpected argument "${positionals[0]}"\n${COMMANDS.schema!.usage}`);
         if (flags.watch || flags.check)
           throw usageError("deco schema push takes no --watch or --check");
-        return schemaPush(remote());
+        const draft = stringFlag(flags, "draft");
+        return schemaPush(remote(), { draft: draft === null ? null : checkDraftName(draft) });
       }
+      if (stringFlag(flags, "draft") !== null)
+        throw usageError("--draft goes with deco schema push");
       if (flags.watch && flags.check) {
         throw usageError(`--watch and --check can't be combined\n${COMMANDS.schema!.usage}`);
       }

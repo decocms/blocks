@@ -13,12 +13,12 @@ The same commands are importable from `@decocms/blocks/cli` (`runCli`, `schema`,
 | `deco diff` | `--draft=<name>` | `.deco/blocks` against what was pulled, or against a draft |
 | `deco push` | `--draft=<name>` (required), `--ours` \| `--theirs`, `--prune` | Changed blocks into a draft, as one save; deletes only with `--prune` |
 | `deco publish` | `--draft=<name>` (required), `--message=<text>` | Makes a draft live |
-| `deco drafts` | `list` \| `new <name>` \| `discard <name>` \| `url <name>` | Manage drafts |
+| `deco drafts` | `list` \| `new <name> [--preview=<url>]` \| `discard <name>` \| `url <name>` \| `preview <name> <url \| --reset>` | Manage drafts; `--preview`/`preview` are rarely needed: only to see a pull request's schema change in a draft on that PR's deploy preview; otherwise pass no URL (`--reset` goes back to the site's address) |
 | `deco releases` | `--cursor=<cursor>` | Published revisions, newest first, 50 a page |
 | `deco check` | `--draft=<name>` \| `--revision=<id>` | Content against `.deco/schema.gen.json` |
 | `deco content` | `--watch` | `.deco/blocks` into `.deco/blocks.gen.ts`, for content without a site |
 | `deco schema` | `--watch` \| `--check` | `.deco/index.ts` into `.deco/schema.gen.json` |
-| `deco schema push` | | Uploads `.deco/schema.gen.json` to the deco Editor |
+| `deco schema push` | `[--draft=<name>]` | Uploads `.deco/schema.gen.json` to the deco Editor; with `--draft`, only to that draft (a pull request's new sections) |
 | `deco skills install` | `--dir=<path>` | 8.11.0+. Copies the agent skills this `@decocms/blocks` ships into `.claude/skills/<skill>/` (or `--dir`, relative to the folder that contains `.deco/`). Replaces each shipped skill's folder whole, leaves other folders alone, no network. No `.deco/`: exit 1 |
 | `deco help`, `--help`, `-h` | | Usage (exit 0). No command at all prints usage and exits 64 |
 
@@ -93,10 +93,10 @@ Per command, the result carries:
 | `diff` | `draft`, `revision`, `changes: [{ name, status }]` (`changed`, `new`, `deleted`) |
 | `push` | `draft`, `pushed`, `batches`, `tookTheirs`, `previewUrl`, `pointer` |
 | `publish` | `draft`, `result` (`published` or `up-to-date`), `revision`, `previous` (when published), `draftEmptied`, `changes` |
-| `drafts` | `list`: `drafts`. `new`: `draft`. `discard`: `draft`, `discarded`. `url`: `draft`, `previewUrl`, `pointer` |
+| `drafts` | `list`: `drafts`. `new`: `draft`. `discard`: `draft`, `discarded`. `url`: `draft`, `previewUrl`, `pointer`. `preview`: `draft`, `previewServerUrl`, `previewUrl` |
 | `releases` | `live`, `revisions: [{ id, status, meta }]` (`status`: `current`, `listed`, `unreadable`), `nextCursor` |
 | `check` | `blocks`, `errors`, `warnings`, `problems` |
-| `schema push` | `etag`, `blocksMajor` |
+| `schema push` | `etag`, `blocksMajor` (and `draft` with `--draft`) |
 | `skills install` | `dir` (absolute), `version`, `skills` (names, sorted) |
 | `login` | `command` |
 
