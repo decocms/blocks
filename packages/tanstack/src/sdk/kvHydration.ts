@@ -11,8 +11,9 @@
  *   (the bundled `blocks.gen` snapshot is frozen at the last code deploy).
  *
  * - `maybePollRevision(env, ctx)` — on EVERY request, opportunistically (gated
- *   to once per poll interval, 30 s by default) probe `index:revision` via `ctx.waitUntil`
- *   so it never blocks the response; reload + swap when it changed.
+ *   to once per `PROBE_INTERVAL_MS`) check the data center's shared copy of
+ *   `index:revision` via `ctx.waitUntil`, so it never blocks the response; read KV
+ *   only when that copy expired; reload + swap when the revision changed.
  *
  * Everything is a no-op unless fast-deploy is enabled (`isFastDeployEnabled`),
  * so non-migrated sites behave exactly as before.
@@ -25,18 +26,39 @@
  */
 
 import type { KVNamespace } from "@decocms/blocks/cms";
-import { DEPLOYMENT_ID_ENV, getDeploymentId, getRevision, setBlocks } from "@decocms/blocks/cms";
+import {
+  DEPLOYMENT_ID_ENV,
+  getDeploymentId,
+  getRevision,
+  revisionKey,
+  setBlocks,
+} from "@decocms/blocks/cms";
 import { setSpanAttribute } from "@decocms/blocks/sdk/observability";
+import { readShared } from "@decocms/blocks/sdk/sharedRead";
 import { KVBlockSource } from "../cms/kvBlockSource";
 
 /**
- * Default for how often (ms) an isolate re-probes `index:revision:<id>` and
- * `cache:data-version`. Both are billed KV reads (`cacheTtl` does not reduce
- * them), made by every live isolate for as long as it gets traffic: at 10 s
- * that is 2 x 8,640 gets/day per isolate, the bulk of a storefront's KV reads.
- * 30 s cuts it to a third; a publish reaches an isolate within one interval.
+ * Default for how often (ms) one isolate may read `index:revision:<id>` and
+ * `cache:data-version` from KV. Both are billed (`cacheTtl` does not reduce
+ * them). It is a ceiling: isolates take the value from their data center's shared
+ * copy (`readShared`) and read KV only when that copy expired. Where the Cache
+ * API does nothing (`*.workers.dev`), this is how often each isolate polls.
  */
 export const POLL_INTERVAL_MS = 30_000;
+
+/** How often (ms) an isolate looks at the shared copy. Not a KV read. */
+export const PROBE_INTERVAL_MS = 10_000;
+
+/** How long (ms) a data center uses one KV read of those keys. */
+export const SHARED_TTL_MS = 20_000;
+
+/**
+ * `cacheTtl` (seconds) of the polling reads: 30 is KV's minimum, 60 its default.
+ * A publish reaches every isolate within this plus the wait for the next KV read:
+ * `SHARED_TTL_MS + PROBE_INTERVAL_MS`, or `POLL_INTERVAL_MS` for an isolate alone
+ * in its data center. About 60 s, where 60 s + 30 s was possible before.
+ */
+export const POLL_CACHE_TTL_S = 30;
 
 /** Env var overriding `POLL_INTERVAL_MS` (milliseconds, between 5000 and 300000). */
 export const POLL_INTERVAL_ENV = "DECO_KV_POLL_INTERVAL_MS";
@@ -95,8 +117,14 @@ const G = globalThis as unknown as {
     kvHydration?: Promise<void> | null;
     kvHydrationStartedAt?: number;
     kvLastPolledAt?: number;
+    /** Last time this isolate itself read the revision from KV. */
+    kvRevisionReadAt?: number;
+    /** A revision whose snapshot KV did not have yet, and when that was seen. */
+    kvPendingRevision?: string;
+    kvPendingAt?: number;
     dataVersion?: string | null;
     dataVersionAt?: number;
+    dataVersionReadAt?: number;
   };
 };
 if (!G.__deco) G.__deco = {};
@@ -296,8 +324,13 @@ function waitOrRestart(
     });
 }
 
+/** Whose values these are, in a cache that Workers on one zone share. */
+export function sharedScope(env: Env): string {
+  return String(env.DECO_SITE_NAME ?? "");
+}
+
 /**
- * Opportunistic revision poll. Throttled to once per `POLL_INTERVAL_MS` and run
+ * Opportunistic revision poll. Throttled to once per `PROBE_INTERVAL_MS` and run
  * through `ctx.waitUntil` so it never adds latency to the response. Reloads the
  * snapshot and swaps it in when KV's revision differs from the in-memory one.
  */
@@ -306,7 +339,8 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
   if (!G.__deco!.kvHydrated) return; // wait until cold-start hydration finished
 
   const now = Date.now();
-  if (now - (G.__deco!.kvLastPolledAt ?? 0) < getPollIntervalMs(env)) return;
+  const pollMs = getPollIntervalMs(env);
+  if (now - (G.__deco!.kvLastPolledAt ?? 0) < Math.min(PROBE_INTERVAL_MS, pollMs)) return;
   G.__deco!.kvLastPolledAt = now;
 
   const kv = getKV(env);
@@ -315,24 +349,48 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
   const deploymentId = getDeploymentId(env);
   if (!deploymentId) return; // bundled-only; nothing to poll
 
-  const poll = pollRevisionOnce(kv, deploymentId);
+  const poll = pollRevisionOnce(kv, deploymentId, sharedScope(env), pollMs);
   // Prefer waitUntil so the work outlives the response; fall back to a
   // fire-and-forget promise (dev / tests) with its rejection swallowed.
   if (ctx?.waitUntil) ctx.waitUntil(poll);
   else void poll.catch(() => {});
 }
 
-async function pollRevisionOnce(kv: KVNamespace, deploymentId: string): Promise<void> {
+async function pollRevisionOnce(
+  kv: KVNamespace,
+  deploymentId: string,
+  scope: string,
+  pollMs: number,
+): Promise<void> {
+  const d = G.__deco!;
+  const now = Date.now();
   try {
     const source = new KVBlockSource(kv, deploymentId);
-    const remoteRevision = await source.getRevision();
+    const read = await readShared({
+      key: [scope, revisionKey(deploymentId)],
+      ttlMs: SHARED_TTL_MS,
+      allowLoad: now - (d.kvRevisionReadAt ?? 0) >= pollMs,
+      load: () => {
+        d.kvRevisionReadAt = now;
+        return source.getRevision({ cacheTtl: POLL_CACHE_TTL_S });
+      },
+    });
+    const remoteRevision = read?.value;
     if (!remoteRevision || remoteRevision === getRevision()) return;
+    // The shared copy and the snapshot go stale separately, so they can disagree
+    // for a while. Don't download the same megabytes again on every probe.
+    if (remoteRevision === d.kvPendingRevision && now - (d.kvPendingAt ?? 0) < pollMs) return;
 
-    const snapshot = await source.loadSnapshot();
-    if (snapshot) {
-      setBlocks(snapshot.blocks, snapshot.revision);
-      console.info(`[CMS/KV] decofile refreshed → revision ${snapshot.revision}`);
+    const snapshot = await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S });
+    if (!snapshot) return;
+    if (snapshot.revision !== remoteRevision) {
+      d.kvPendingRevision = remoteRevision;
+      d.kvPendingAt = now;
     }
+    // Already what is in memory: swapping it would only drop derived caches.
+    if (snapshot.revision === getRevision()) return;
+    setBlocks(snapshot.blocks, snapshot.revision);
+    console.info(`[CMS/KV] decofile refreshed → revision ${snapshot.revision}`);
   } catch (e) {
     // Swallow — a failed poll must never affect the request. Next tick retries.
     console.warn("[CMS/KV] revision poll failed:", e);
@@ -351,7 +409,7 @@ export const DATA_VERSION_TIMEOUT_MS = 1_000;
  * Current `DATA_CACHE_VERSION_KEY` value, or "" without a `DECO_KV` binding.
  * The first call per isolate awaits the read (so a cold isolate never reads
  * purged keys); after that the cached value is returned and refreshed in the
- * background every `POLL_INTERVAL_MS`. A failed or slow read (over
+ * background, on the same schedule as the revision. A failed or slow read (over
  * `DATA_VERSION_TIMEOUT_MS`) keeps the last value. Only resolved strings are
  * kept, never a pending read: a `DECO_KV.get` that never settles would otherwise
  * hold every later request of the isolate.
@@ -360,11 +418,23 @@ export async function getDataCacheVersion(env: Env, ctx?: ExecutionContextLike):
   const kv = getKV(env);
   if (!kv) return "";
   const d = G.__deco!;
+  const pollMs = getPollIntervalMs(env);
   const read = (prev: string): Promise<string> => {
+    const now = Date.now();
+    d.dataVersionAt = now;
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
-      kv.get(DATA_CACHE_VERSION_KEY).then(
-        (v) => v ?? "",
+      readShared({
+        key: [sharedScope(env), DATA_CACHE_VERSION_KEY],
+        ttlMs: SHARED_TTL_MS,
+        allowLoad: now - (d.dataVersionReadAt ?? 0) >= pollMs,
+        load: () => {
+          d.dataVersionReadAt = now;
+          return kv.get(DATA_CACHE_VERSION_KEY, { cacheTtl: POLL_CACHE_TTL_S });
+        },
+        waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
+      }).then(
+        (r) => (r ? (r.value ?? "") : prev),
         () => prev,
       ),
       new Promise<string>((resolve) => {
@@ -373,13 +443,11 @@ export async function getDataCacheVersion(env: Env, ctx?: ExecutionContextLike):
     ]).finally(() => clearTimeout(timer));
   };
   if (d.dataVersion == null) {
-    d.dataVersionAt = Date.now();
     d.dataVersion = await read("");
     return d.dataVersion;
   }
   const current = d.dataVersion;
-  if (Date.now() - (d.dataVersionAt ?? 0) >= getPollIntervalMs(env)) {
-    d.dataVersionAt = Date.now();
+  if (Date.now() - (d.dataVersionAt ?? 0) >= Math.min(PROBE_INTERVAL_MS, pollMs)) {
     // Background refresh: requests keep the current value meanwhile.
     const swap = read(current).then((v) => {
       d.dataVersion = v;
@@ -396,6 +464,10 @@ export function __resetKvHydrationStateForTests(): void {
   G.__deco!.kvHydration = null;
   G.__deco!.kvHydrationStartedAt = 0;
   G.__deco!.kvLastPolledAt = 0;
+  G.__deco!.kvRevisionReadAt = 0;
+  G.__deco!.kvPendingRevision = undefined;
+  G.__deco!.kvPendingAt = 0;
   G.__deco!.dataVersion = null;
   G.__deco!.dataVersionAt = 0;
+  G.__deco!.dataVersionReadAt = 0;
 }

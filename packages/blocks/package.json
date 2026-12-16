@@ -85,6 +85,7 @@
 			"default": "./src/sdk/requestContextStorage.ts"
 		},
 		"./sdk/retry": "./src/sdk/retry.ts",
+		"./sdk/sharedRead": "./src/sdk/sharedRead.ts",
 		"./sdk/serverTimings": "./src/sdk/serverTimings.ts",
 		"./sdk/signal": "./src/sdk/signal.ts",
 		"./sdk/sitemap": "./src/sdk/sitemap.ts",

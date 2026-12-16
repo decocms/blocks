@@ -168,6 +168,41 @@ describe("lookupExactRedirect — index:redirects:<id>", () => {
   });
 });
 
+describe("lookupExactRedirect — index shared by the data center", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a second isolate reads no index from KV, and keeps its own once the copy expires", async () => {
+    vi.useFakeTimers();
+    const copies = new Map<string, Response>();
+    vi.stubGlobal("caches", {
+      default: {
+        match: async (k: string) => copies.get(k)?.clone(),
+        put: async (k: string, r: Response) => void copies.set(k, r),
+      },
+    });
+    const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
+    await lookupExactRedirect(enabled(kv), "/p/1");
+    clearRedirectCache(); // another isolate of the same data center
+    await lookupExactRedirect(enabled(kv), "/p/2");
+    expect(kv.index).toHaveBeenCalledTimes(1);
+    expect(kv.rules).not.toHaveBeenCalled();
+  });
+
+  it("where the cache keeps nothing, the index is still read once per TTL and stays in use", async () => {
+    vi.useFakeTimers();
+    const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
+    for (let t = 0; t < 59; t++) {
+      await lookupExactRedirect(enabled(kv), `/p/${t}`);
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(kv.index).toHaveBeenCalledTimes(1);
+    expect(kv.rules).not.toHaveBeenCalled();
+  });
+});
+
 describe("lookupExactRedirect — an index read that never settles", () => {
   // The read in flight belongs to the request that opened it. When that
   // request is canceled its `kv.get` never settles; the requests that joined

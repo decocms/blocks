@@ -25,7 +25,8 @@ import {
   type StoredRedirect,
 } from "@decocms/blocks/cms";
 import { normalizePath, type Redirect, selectExactRedirect } from "@decocms/blocks/sdk/redirects";
-import { getFastDeployKV } from "./kvHydration";
+import { readShared } from "@decocms/blocks/sdk/sharedRead";
+import { getFastDeployKV, POLL_CACHE_TTL_S, sharedScope } from "./kvHydration";
 
 /**
  * How long a lookup (hit OR miss) is trusted inside one isolate.
@@ -40,6 +41,11 @@ import { getFastDeployKV } from "./kvHydration";
  * not a shorter TTL, which just multiplies KV reads.
  */
 const TTL_MS = 60_000;
+
+/** How long an isolate keeps the index before looking at its data center's copy,
+ *  which lives `TTL_MS`. With KV's `POLL_CACHE_TTL_S` on top, a redirect edit takes
+ *  no longer than the 60 s memo plus KV's default 60 s did. */
+const INDEX_MEMO_MS = 30_000;
 
 /** Bounded so a crawler walking unique URLs cannot grow the isolate unbounded —
  *  the whole point of this module is to stop holding an unbounded list. */
@@ -63,7 +69,7 @@ const G = globalThis as unknown as {
  * The deployment's `index:redirects:<id>`: which paths have a rule at all.
  * Nearly every request is for a path that has none, and each of those used to
  * be a billed KV read that found nothing.
- * One read per isolate per `TTL_MS` replaces them. `hashes` is null when the
+ * One read per data center per `TTL_MS` replaces them. `hashes` is null when the
  * deployment has no index (synced before the key existed) or the read failed:
  * then every path is looked up as before.
  */
@@ -74,6 +80,8 @@ interface RedirectIndex {
   pending?: Promise<Uint32Array | null>;
   /** When `pending` was opened, so a read nobody can finish is not joined. */
   startedAt: number;
+  /** Last time this isolate itself read the index from KV. */
+  kvReadAt: number;
 }
 
 /**
@@ -90,10 +98,11 @@ interface RedirectIndex {
  */
 export const REDIRECT_INDEX_TIMEOUT_MS = 1_000;
 
-async function redirectIndex(
-  kv: { get(key: string): Promise<string | null> },
-  id: string,
-): Promise<Uint32Array | null> {
+interface IndexKV {
+  get(key: string, options?: { cacheTtl?: number }): Promise<string | null>;
+}
+
+async function redirectIndex(kv: IndexKV, id: string, scope: string): Promise<Uint32Array | null> {
   const current = G.__decoRedirectIndex;
   if (current?.id === id) {
     if (current.pending) {
@@ -106,17 +115,34 @@ async function redirectIndex(
       return current.hashes;
     }
   }
-  const entry: RedirectIndex = { id, hashes: null, expiresAt: 0, startedAt: Date.now() };
-  const pending = kv
-    .get(redirectIndexKey(id))
-    .then((raw) => {
+  const previous = current?.id === id && !current.pending ? current : undefined;
+  const now = Date.now();
+  const entry: RedirectIndex = {
+    id,
+    hashes: null,
+    expiresAt: 0,
+    startedAt: now,
+    kvReadAt: previous?.kvReadAt ?? 0,
+  };
+  const pending = readShared({
+    key: [scope, redirectIndexKey(id)],
+    ttlMs: TTL_MS,
+    allowLoad: now - entry.kvReadAt >= TTL_MS,
+    load: () => {
+      entry.kvReadAt = now;
+      return kv.get(redirectIndexKey(id), { cacheTtl: POLL_CACHE_TTL_S });
+    },
+  })
+    .then((read) => {
+      if (!read) return previous?.hashes ?? null;
+      const raw = read.value;
       const parsed = raw === null ? null : (JSON.parse(raw) as unknown);
       return Array.isArray(parsed) ? Uint32Array.from(parsed as number[]).sort() : null;
     })
     .catch(() => null)
     .then((hashes) => {
       entry.hashes = hashes;
-      entry.expiresAt = Date.now() + TTL_MS;
+      entry.expiresAt = Date.now() + INDEX_MEMO_MS;
       entry.pending = undefined;
       return hashes;
     });
@@ -232,7 +258,7 @@ export async function lookupExactRedirect(
   if (!deploymentId) return null;
 
   const path = normalizePath(pathname);
-  const index = await redirectIndex(kv, deploymentId);
+  const index = await redirectIndex(kv, deploymentId, sharedScope(env));
   if (index && !hasHash(index, redirectPathHash(path))) return null;
 
   const key = redirectKey(deploymentId, path);

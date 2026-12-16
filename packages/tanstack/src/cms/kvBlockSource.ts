@@ -48,8 +48,8 @@ export class KVBlockSource implements BlockSource {
    * (invalid JSON / non-object) throws — the caller treats that as "KV
    * unavailable" and falls back.
    */
-  async loadSnapshot(): Promise<BlockSnapshot | null> {
-    const raw = await this.kv.get(this.snapshotKey);
+  async loadSnapshot(options?: { cacheTtl?: number }): Promise<BlockSnapshot | null> {
+    const raw = await this.kv.get(this.snapshotKey, options);
     if (raw === null) return null;
 
     const parsed = JSON.parse(raw) as unknown;
@@ -63,7 +63,7 @@ export class KVBlockSource implements BlockSource {
     // `computeRevision(blocks)`. The stored revision is a separate key, so it is only
     // trusted when it matches: a read that pairs a new revision with an older snapshot
     // falls back to the revision of what was actually loaded, and the poller retries.
-    const storedRevision = await this.kv.get(this.revisionKey);
+    const storedRevision = await this.kv.get(this.revisionKey, options);
     const revision =
       storedRevision !== null && storedRevision === djb2Hex(raw)
         ? storedRevision
@@ -72,7 +72,7 @@ export class KVBlockSource implements BlockSource {
   }
 
   /** Cheap revision probe for change detection (no full snapshot transfer). */
-  getRevision(): Promise<string | null> {
-    return this.kv.get(this.revisionKey);
+  getRevision(options?: { cacheTtl?: number }): Promise<string | null> {
+    return this.kv.get(this.revisionKey, options);
   }
 }

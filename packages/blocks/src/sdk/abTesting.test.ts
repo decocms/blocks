@@ -317,6 +317,39 @@ describe("withABTesting — site config memo", () => {
   });
 });
 
+describe("withABTesting — site config shared by the data center", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a second isolate takes the config from the first one's copy", async () => {
+    const copies = new Map<string, Response>();
+    vi.stubGlobal("caches", {
+      default: {
+        match: async (k: string) => copies.get(k)?.clone(),
+        put: async (k: string, r: Response) => void copies.set(k, r),
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("legacy")),
+    );
+    const handler: WorkerHandler = { fetch: async () => new Response("worker") };
+    const config = { workerName: "w", fallbackOrigin: FALLBACK_HOST, abTest: { ratio: 0 } };
+    // The memo is keyed by the binding, so each KV object stands for one isolate.
+    const isolates = [makeFakeKv(config), makeFakeKv(config)];
+    for (const kv of isolates) {
+      const wrapped = withABTesting(handler, { kvBinding: "KV" });
+      const env = { KV: kv, DECO_SITE_NAME: "acme" } as unknown as Record<string, unknown>;
+      const request = new Request(`https://${REAL_HOST}/a`, {
+        headers: { "cf-connecting-ip": "1.2.3.4" },
+      });
+      const res = await wrapped.fetch(request, env, makeCtx());
+      expect(await res.text()).toBe("legacy");
+    }
+    expect(isolates[0].get).toHaveBeenCalledTimes(1);
+    expect(isolates[1].get).not.toHaveBeenCalled();
+  });
+});
+
 describe("getStableBucket — ratio fingerprint", () => {
   it("honors the cookie when its ratio fingerprint matches the current ratio", () => {
     const request = new Request(`https://${REAL_HOST}/`, {
@@ -352,11 +385,7 @@ describe("getStableBucket — ratio fingerprint", () => {
       headers: { cookie: "_deco_bucket=fallback:50" },
     });
     expect(
-      getStableBucket(
-        request,
-        0.5,
-        new URL(`https://${REAL_HOST}/?_deco_bucket=worker`),
-      ),
+      getStableBucket(request, 0.5, new URL(`https://${REAL_HOST}/?_deco_bucket=worker`)),
     ).toBe("worker");
   });
 });
