@@ -35,7 +35,7 @@
  * ```
  */
 
-import { readShared } from "./sharedRead";
+import { readShared, SHARED_SECRET_ENV } from "./sharedRead";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -526,7 +526,7 @@ const siteConfigs = new WeakMap<
 async function readSiteConfig(
 	kv: KVNamespace,
 	hostname: string,
-	site: unknown,
+	env: Record<string, unknown>,
 	kvBinding: string,
 	ctx?: WorkerExecutionContext,
 ): Promise<SiteConfig | null> {
@@ -545,10 +545,12 @@ async function readSiteConfig(
 		now - expiredAt < SITE_CONFIG_REFRESH_MS || now - kvReadAt < SITE_CONFIG_SHARED_MS ? cached : undefined;
 	// The others keep the old value while this request reads, instead of all reading.
 	if (usable) usable.expiresAt = now + SITE_CONFIG_REFRESH_MS;
+	const site = env.DECO_SITE_NAME;
 	// A failed read throws as before and is not remembered.
 	const read = await readShared({
-		// Workers on one zone share the cache: without a site name, no sharing.
+		// Workers on one zone share the cache: without a site name and secret, no sharing.
 		key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
+		secret: env[SHARED_SECRET_ENV],
 		ttlMs: SITE_CONFIG_SHARED_MS,
 		// Where the shared copy never lands, an isolate still reads KV once a minute.
 		allowLoad: !usable || now - kvReadAt >= SITE_CONFIG_SHARED_MS,
@@ -609,7 +611,7 @@ export function withABTesting(
 			const siteConfig = await readSiteConfig(
 				kv,
 				url.hostname,
-				env.DECO_SITE_NAME,
+				env,
 				kvBinding,
 				ctx,
 			);
