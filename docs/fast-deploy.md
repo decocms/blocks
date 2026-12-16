@@ -181,11 +181,17 @@ read per isolate per interval. `index:revision:<id>`, `cache:data-version`,
 `index:redirects:<id>` and the A/B config (`SITES_KV`) now go through
 `caches.default`: the isolate that finds the copy expired reads KV, the others take
 its answer. Only finished values are shared, never a promise. Workers on one zone share that
-cache, so the copies are named by `DECO_SITE_NAME`; without it nothing is shared and
-each isolate reads KV at its own interval. A publish reaches
+cache, so the address of a copy is an HMAC of its name (`DECO_SITE_NAME` + key) under a
+secret of the site (`DECO_SITE_TOKEN`); without both nothing is shared and each isolate
+reads KV at its own interval. A publish reaches
 every isolate within about 60 s (KV's 30 s `cacheTtl` + 20 s copy + 10 s probe).
 `DECO_KV_POLL_INTERVAL_MS` (30 s) is the ceiling of one isolate's own KV reads, and
 the poll interval where the Cache API does nothing (`*.workers.dev`).
+
+The whole snapshot is shared too (`packages/tanstack/src/sdk/sharedSnapshot.ts`), by a cold
+start and by the reload after a publish. The copy is addressed by revision, so it is
+never stale, and it is used only when its hash is that revision. An isolate reads
+`decofile:<id>` from KV only when its data center has no copy of the revision yet.
 
 **Deployment id resolution** (`getDeploymentId`): `env.DECO_DEPLOYMENT_ID` →
 `env.BUILD_HASH` → the build-time `__DECO_BUILD_HASH__` constant. If none

@@ -47,28 +47,45 @@ export class KVBlockSource implements BlockSource {
    * blocks so the result is always self-consistent. A malformed snapshot
    * (invalid JSON / non-object) throws — the caller treats that as "KV
    * unavailable" and falls back.
+   *
+   * `expected` is the revision the caller already read: when the snapshot is that
+   * one, the revision key isn't read again and `onExpected` gets the raw text.
    */
-  async loadSnapshot(options?: { cacheTtl?: number }): Promise<BlockSnapshot | null> {
-    const raw = await this.kv.get(this.snapshotKey, options);
+  async loadSnapshot(options?: {
+    cacheTtl?: number;
+    expected?: string;
+    onExpected?: (raw: string) => void;
+  }): Promise<BlockSnapshot | null> {
+    const { expected, onExpected, ...kvOptions } = options ?? {};
+    const raw = await this.kv.get(this.snapshotKey, kvOptions);
     if (raw === null) return null;
 
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error(`[CMS/KV] ${this.snapshotKey} is not a JSON object`);
+    const blocks = this.parse(raw);
+    if (expected !== undefined && djb2Hex(raw) === expected) {
+      onExpected?.(raw);
+      return { blocks, revision: expected };
     }
-    const blocks = parsed as Record<string, unknown>;
 
     // Hash the raw text instead of re-serializing the parsed blocks (~21 MB of garbage
     // on a 10 MB decofile). Writers store `JSON.stringify(blocks)`, so this equals
     // `computeRevision(blocks)`. The stored revision is a separate key, so it is only
     // trusted when it matches: a read that pairs a new revision with an older snapshot
     // falls back to the revision of what was actually loaded, and the poller retries.
-    const storedRevision = await this.kv.get(this.revisionKey, options);
+    const storedRevision = await this.kv.get(this.revisionKey, kvOptions);
     const revision =
       storedRevision !== null && storedRevision === djb2Hex(raw)
         ? storedRevision
         : computeRevision(blocks);
     return { blocks, revision };
+  }
+
+  /** The decofile in a snapshot's raw text. */
+  parse(raw: string): Record<string, unknown> {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`[CMS/KV] ${this.snapshotKey} is not a JSON object`);
+    }
+    return parsed as Record<string, unknown>;
   }
 
   /** Cheap revision probe for change detection (no full snapshot transfer). */

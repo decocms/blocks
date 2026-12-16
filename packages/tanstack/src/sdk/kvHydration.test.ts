@@ -8,7 +8,7 @@ import {
   setBlocks,
   snapshotKey,
 } from "@decocms/blocks/cms";
-import { readShared } from "@decocms/blocks/sdk/sharedRead";
+import { readShared, SHARED_CACHE_TIMEOUT_MS, sharedEntry } from "@decocms/blocks/sdk/sharedRead";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetKvHydrationStateForTests,
@@ -23,6 +23,7 @@ import {
   PROBE_INTERVAL_MS,
   SHARED_TTL_MS,
 } from "./kvHydration";
+import { COPY_TIMEOUT_MS } from "./sharedSnapshot";
 
 const BUNDLED = { Site: { name: "bundled" } };
 
@@ -425,22 +426,28 @@ describe("poll interval (KV reads per isolate)", () => {
 });
 
 describe("sharing KV reads between the isolates of a data center", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    const store = new Map<string, Response>();
+  /** The data center's copies. */
+  let store: Map<string, Response>;
+  beforeEach(async () => {
+    store = new Map();
     vi.stubGlobal("caches", {
       default: {
         match: async (k: string) => store.get(k)?.clone(),
-        put: async (k: string, r: Response) => void store.set(k, r),
+        put: async (k: string, r: Response) =>
+          void store.set(k, new Response(await r.arrayBuffer(), { headers: r.headers })),
       },
     });
+    // `crypto.subtle` runs on real time: have the addresses ready before the clock is fake.
+    for (const k of [REV, "cache:data-version"]) await sharedEntry(["store", k], secret);
+    vi.useFakeTimers();
   });
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  const site = { DECO_SITE_NAME: "store" };
+  const secret = "site-secret";
+  const site = { DECO_SITE_NAME: "store", DECO_SITE_TOKEN: secret };
   /** A KV whose reads are listed by key. */
   function spyKV(env: { DECO_KV: KVNamespace }) {
     const reads: string[] = [];
@@ -486,6 +493,7 @@ describe("sharing KV reads between the isolates of a data center", () => {
     // The other isolate of the data center: reads KV, shares the new revision.
     await readShared({
       key: ["store", REV],
+      secret,
       ttlMs: SHARED_TTL_MS,
       load: () => env.DECO_KV.get(REV),
     });
@@ -500,8 +508,8 @@ describe("sharing KV reads between the isolates of a data center", () => {
       default: { match: async () => undefined, put: async () => {} },
     });
     const { env } = snapshotEnv({ Site: { name: "x" } }, site);
-    await ensureBlocksHydrated(env);
     const reads = spyKV(env);
+    await ensureBlocksHydrated(env); // reads the revision: the first of the 10
     for (let t = 0; t < 300; t++) {
       await poll(env);
       await getDataCacheVersion(env);
@@ -511,8 +519,11 @@ describe("sharing KV reads between the isolates of a data center", () => {
     expect(reads.filter((k) => k === "cache:data-version")).toHaveLength(10);
   });
 
-  it("without DECO_SITE_NAME nothing is shared", async () => {
-    const { env } = snapshotEnv({ Site: { name: "x" } });
+  it.each([
+    ["DECO_SITE_NAME", { DECO_SITE_TOKEN: "s" }],
+    ["DECO_SITE_TOKEN", { DECO_SITE_NAME: "store" }],
+  ])("without %s nothing is shared", async (_, partial) => {
+    const { env } = snapshotEnv({ Site: { name: "x" } }, partial);
     for (let isolate = 0; isolate < 2; isolate++) {
       await newIsolate(env);
       const reads = spyKV(env);
@@ -559,6 +570,7 @@ describe("sharing KV reads between the isolates of a data center", () => {
       return down ? Promise.reject(new Error("kv down")) : get(k, o);
     };
     vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.advanceTimersByTime(POLL_INTERVAL_MS); // the cold start read the revision just now
     for (let t = 0; t < POLL_INTERVAL_MS; t += PROBE_INTERVAL_MS) {
       await poll(env);
       vi.advanceTimersByTime(PROBE_INTERVAL_MS);
@@ -569,14 +581,135 @@ describe("sharing KV reads between the isolates of a data center", () => {
     expect(loadBlocks()).toEqual(updated);
   });
 
+  /** A cold start whose writes have finished, so the copies are there. */
+  async function coldStart(env: Record<string, unknown>) {
+    __resetKvHydrationStateForTests();
+    setBlocks({ ...BUNDLED });
+    const { ctx, settle } = makeCtx();
+    await ensureBlocksHydrated(env, ctx);
+    await settle();
+  }
+
+  it("a second cold isolate takes the whole content from the first, and reads no KV", async () => {
+    // Longer than one chunk, with a surrogate pair at every possible cut.
+    const blocks = { Site: { name: `x${"😀".repeat(200_000)}é` } };
+    const { env } = snapshotEnv(blocks, site);
+    const reads = spyKV(env);
+    await coldStart(env);
+    expect(reads).toEqual([REV, SNAP]);
+    await coldStart(env);
+    expect(reads).toEqual([REV, SNAP]);
+    expect(loadBlocks()).toEqual(blocks);
+    expect(getRevision()).toBe(computeRevision(blocks));
+  });
+
+  it("a cold isolate after a publish never takes the old content's copy", async () => {
+    const { env, store: kv } = snapshotEnv({ Site: { name: "v1" } }, site);
+    await coldStart(env);
+    const updated = { Site: { name: "v2" } };
+    kv.set(SNAP, JSON.stringify(updated));
+    kv.set(REV, computeRevision(updated));
+    vi.advanceTimersByTime(SHARED_TTL_MS);
+    await coldStart(env);
+    expect(loadBlocks()).toEqual(updated);
+  });
+
+  it("one warm isolate downloads a publish, the next takes its copy", async () => {
+    const { env, store: kv } = snapshotEnv({ Site: { name: "v1" } }, site);
+    await coldStart(env);
+    const updated = { Site: { name: "v2" } };
+    kv.set(SNAP, JSON.stringify(updated));
+    kv.set(REV, computeRevision(updated));
+    vi.advanceTimersByTime(POLL_INTERVAL_MS);
+    const reads = spyKV(env);
+    await poll(env);
+    expect(loadBlocks()).toEqual(updated);
+    // The other isolate: warm, still on v1.
+    setBlocks({ Site: { name: "v1" } });
+    vi.advanceTimersByTime(PROBE_INTERVAL_MS);
+    await poll(env);
+    expect(loadBlocks()).toEqual(updated);
+    expect(reads).toEqual([REV, SNAP]);
+  });
+
+  it("a late copy of the revision never brings the old content back, a rollback does", async () => {
+    const v1 = { Site: { name: "v1" } };
+    const v2 = { Site: { name: "v2" } };
+    const v3 = { Site: { name: "v3" } };
+    const { env, store: kv } = snapshotEnv(v1, site);
+    await coldStart(env);
+    const publish = (blocks: Record<string, unknown>) => {
+      kv.set(SNAP, JSON.stringify(blocks));
+      kv.set(REV, computeRevision(blocks));
+      vi.advanceTimersByTime(POLL_INTERVAL_MS);
+    };
+    for (const blocks of [v2, v3]) {
+      publish(blocks);
+      await poll(env);
+      expect(loadBlocks()).toEqual(blocks);
+    }
+    // Another isolate, which had asked KV before both publishes, writes late.
+    vi.advanceTimersByTime(SHARED_TTL_MS);
+    await readShared({
+      key: ["store", REV],
+      secret,
+      ttlMs: SHARED_TTL_MS,
+      load: async () => computeRevision(v1),
+    });
+    await poll(env);
+    expect(loadBlocks()).toEqual(v3);
+    publish(v1);
+    await poll(env);
+    expect(loadBlocks()).toEqual(v1);
+  });
+
+  it("a truncated copy is a miss, not content", async () => {
+    const blocks = { Site: { name: "x" } };
+    const { env } = snapshotEnv(blocks, site);
+    await coldStart(env);
+    for (const [k, r] of store)
+      if (r.headers.get("content-type") === "application/json") store.set(k, new Response("{}"));
+    const reads = spyKV(env);
+    await coldStart(env);
+    expect(reads).toEqual([SNAP]);
+    expect(loadBlocks()).toEqual(blocks);
+  });
+
+  it("content that is not the revision KV announces is served but not shared", async () => {
+    const { env, store: kv } = snapshotEnv({ Site: { name: "x" } }, site);
+    kv.set(REV, "newer");
+    await coldStart(env);
+    expect(loadBlocks()).toEqual({ Site: { name: "x" } });
+    expect(store.size).toBe(1); // the revision only
+  });
+
+  it("a cache that hangs delays a cold start, never stops it", async () => {
+    const hang = () => new Promise<never>(() => {});
+    vi.stubGlobal("caches", { default: { match: hang, put: hang } });
+    const blocks = { Site: { name: "x" } };
+    const { env } = snapshotEnv(blocks, site);
+    await sharedEntry(["store", SNAP, computeRevision(blocks)], secret);
+    const { ctx } = makeCtx();
+    const start = ensureBlocksHydrated(env, ctx);
+    await vi.advanceTimersByTimeAsync(SHARED_CACHE_TIMEOUT_MS + COPY_TIMEOUT_MS);
+    await start;
+    expect(loadBlocks()).toEqual(blocks);
+  });
+
   it("an older shared revision neither swaps the content nor downloads it on every probe", async () => {
     const { env } = snapshotEnv({ Site: { name: "v2" } }, site);
     await ensureBlocksHydrated(env);
+    vi.advanceTimersByTime(SHARED_TTL_MS); // past the copy the cold start left
     const swapped = vi.fn();
     const off = onChange(swapped);
     const reads = spyKV(env);
     const stale = () =>
-      readShared({ key: ["store", REV], ttlMs: SHARED_TTL_MS, load: async () => "older" });
+      readShared({
+        key: ["store", REV],
+        secret,
+        ttlMs: SHARED_TTL_MS,
+        load: async () => "older",
+      });
     for (let t = 0; t < 2; t++) {
       await stale();
       await poll(env);

@@ -378,7 +378,11 @@ describe("withABTesting — site config shared by the data center", () => {
     const isolates = [makeFakeKv(config), makeFakeKv(config)];
     for (const kv of isolates) {
       const wrapped = withABTesting(handler, { kvBinding: "KV" });
-      const env = { KV: kv, DECO_SITE_NAME: "acme" } as unknown as Record<string, unknown>;
+      const env = {
+        KV: kv,
+        DECO_SITE_NAME: "acme",
+        DECO_SITE_TOKEN: "s",
+      } as unknown as Record<string, unknown>;
       const request = new Request(`https://${REAL_HOST}/a`, {
         headers: { "cf-connecting-ip": "1.2.3.4" },
       });
