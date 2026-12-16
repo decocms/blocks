@@ -579,10 +579,28 @@ describe("abTestingRoutes in createDecoWorker", () => {
       vi.useFakeTimers();
       const get = vi.fn(async () => null);
       const routes = isolate();
-      await visit(routes, get);
-      vi.advanceTimersByTime(61_000);
+      // Steady traffic: a read at 0 s, then the first visit past 60 s reads again.
+      for (let second = 0; second < 60; second++) {
+        await visit(routes, get);
+        vi.advanceTimersByTime(1_000);
+      }
       await Promise.all([visit(routes, get), visit(routes, get), visit(routes, get)]);
       expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it("is not served from before a long idle gap", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("legacy")),
+      );
+      const get = vi.fn(async (): Promise<SiteConfig | null> => null);
+      const routes = isolate();
+      expect(await visit(routes, get)).toBeNull();
+      get.mockResolvedValue(legacyOnly);
+      vi.advanceTimersByTime(3_600_000);
+      const answers = await Promise.all([visit(routes, get), visit(routes, get)]);
+      expect(answers.map((r) => r !== null)).toEqual([true, true]);
     });
 
     it("is taken from the copy another isolate of the data center left", async () => {
