@@ -168,6 +168,59 @@ describe("lookupExactRedirect — index:redirects:<id>", () => {
   });
 });
 
+describe("lookupExactRedirect — index shared by the data center", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a second isolate reads no index from KV, and keeps its own once the copy expires", async () => {
+    vi.useFakeTimers();
+    const copies = new Map<string, Response>();
+    vi.stubGlobal("caches", {
+      default: {
+        match: async (k: string) => copies.get(k)?.clone(),
+        put: async (k: string, r: Response) => void copies.set(k, r),
+      },
+    });
+    const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
+    const env = { ...enabled(kv), DECO_SITE_NAME: "store" };
+    await lookupExactRedirect(env, "/p/1");
+    clearRedirectCache(); // another isolate of the same data center
+    await lookupExactRedirect(env, "/p/2");
+    expect(kv.index).toHaveBeenCalledTimes(1);
+    // A Worker that does not say which site it is takes nobody's index.
+    clearRedirectCache();
+    await lookupExactRedirect(enabled(kv), "/p/3");
+    expect(kv.index).toHaveBeenCalledTimes(2);
+    expect(kv.rules).not.toHaveBeenCalled();
+  });
+
+  it("a cache write that hangs holds waitUntil, not the navigation", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("caches", {
+      default: { match: async () => undefined, put: () => new Promise(() => {}) },
+    });
+    const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
+    const waitUntil = vi.fn();
+    const env = { ...enabled(kv), DECO_SITE_NAME: "store" };
+    // No timer advances: it would never resolve if it awaited the write.
+    expect(await lookupExactRedirect(env, "/p/1", "GET", { waitUntil })).toBeNull();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it("where the cache keeps nothing, the index is still read once per TTL and stays in use", async () => {
+    vi.useFakeTimers();
+    const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
+    for (let t = 0; t < 59; t++) {
+      await lookupExactRedirect(enabled(kv), `/p/${t}`);
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(kv.index).toHaveBeenCalledTimes(1);
+    expect(kv.rules).not.toHaveBeenCalled();
+  });
+});
+
 describe("lookupExactRedirect — an index read that never settles", () => {
   // The read in flight belongs to the request that opened it. When that
   // request is canceled its `kv.get` never settles; the requests that joined

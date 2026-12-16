@@ -315,6 +315,79 @@ describe("withABTesting — site config memo", () => {
     await wrapped.fetch(new Request(`https://${REAL_HOST}/c`), env, makeCtx());
     expect(kv.get).toHaveBeenCalledTimes(2);
   });
+
+  it("requests that arrive together on an expired config read it once", async () => {
+    vi.useFakeTimers();
+    const kv = makeFakeKv(null);
+    const env = { KV: kv } as unknown as Record<string, unknown>;
+    const handler: WorkerHandler = { fetch: async () => new Response("ok") };
+    const wrapped = withABTesting(handler, { kvBinding: "KV" });
+    const visit = () => wrapped.fetch(new Request(`https://${REAL_HOST}/a`), env, makeCtx());
+    // Steady traffic: a read at 0 s, then the first visit past 60 s reads again.
+    for (let second = 0; second < 60; second++) {
+      await visit();
+      vi.advanceTimersByTime(1_000);
+    }
+    await Promise.all([visit(), visit(), visit()]);
+    expect(kv.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("after a long idle gap no request is served the old config", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("legacy")),
+    );
+    const config = { workerName: "w", fallbackOrigin: FALLBACK_HOST, abTest: { ratio: 1 } };
+    const kv = makeFakeKv(config);
+    const env = { KV: kv } as unknown as Record<string, unknown>;
+    const handler: WorkerHandler = { fetch: async () => new Response("worker") };
+    const wrapped = withABTesting(handler, { kvBinding: "KV" });
+    const visit = async () => {
+      const request = new Request(`https://${REAL_HOST}/a`, {
+        headers: { "cf-connecting-ip": "1.2.3.4" },
+      });
+      return (await wrapped.fetch(request, env, makeCtx())).text();
+    };
+    expect(await visit()).toBe("worker");
+    kv.get.mockResolvedValue({ ...config, abTest: { ratio: 0 } });
+    vi.advanceTimersByTime(3_600_000);
+    expect(await Promise.all([visit(), visit(), visit()])).toEqual(["legacy", "legacy", "legacy"]);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("withABTesting — site config shared by the data center", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a second isolate takes the config from the first one's copy", async () => {
+    const copies = new Map<string, Response>();
+    vi.stubGlobal("caches", {
+      default: {
+        match: async (k: string) => copies.get(k)?.clone(),
+        put: async (k: string, r: Response) => void copies.set(k, r),
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("legacy")),
+    );
+    const handler: WorkerHandler = { fetch: async () => new Response("worker") };
+    const config = { workerName: "w", fallbackOrigin: FALLBACK_HOST, abTest: { ratio: 0 } };
+    // The memo is keyed by the binding, so each KV object stands for one isolate.
+    const isolates = [makeFakeKv(config), makeFakeKv(config)];
+    for (const kv of isolates) {
+      const wrapped = withABTesting(handler, { kvBinding: "KV" });
+      const env = { KV: kv, DECO_SITE_NAME: "acme" } as unknown as Record<string, unknown>;
+      const request = new Request(`https://${REAL_HOST}/a`, {
+        headers: { "cf-connecting-ip": "1.2.3.4" },
+      });
+      const res = await wrapped.fetch(request, env, makeCtx());
+      expect(await res.text()).toBe("legacy");
+    }
+    expect(isolates[0].get).toHaveBeenCalledTimes(1);
+    expect(isolates[1].get).not.toHaveBeenCalled();
+  });
 });
 
 describe("getStableBucket — ratio fingerprint", () => {
@@ -352,11 +425,7 @@ describe("getStableBucket — ratio fingerprint", () => {
       headers: { cookie: "_deco_bucket=fallback:50" },
     });
     expect(
-      getStableBucket(
-        request,
-        0.5,
-        new URL(`https://${REAL_HOST}/?_deco_bucket=worker`),
-      ),
+      getStableBucket(request, 0.5, new URL(`https://${REAL_HOST}/?_deco_bucket=worker`)),
     ).toBe("worker");
   });
 });

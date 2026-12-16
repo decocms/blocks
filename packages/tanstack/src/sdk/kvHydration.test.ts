@@ -3,10 +3,12 @@ import {
   getRevision,
   type KVNamespace,
   loadBlocks,
+  onChange,
   revisionKey,
   setBlocks,
   snapshotKey,
 } from "@decocms/blocks/cms";
+import { readShared } from "@decocms/blocks/sdk/sharedRead";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetKvHydrationStateForTests,
@@ -18,6 +20,8 @@ import {
   isFastDeployEnabled,
   maybePollRevision,
   POLL_INTERVAL_MS,
+  PROBE_INTERVAL_MS,
+  SHARED_TTL_MS,
 } from "./kvHydration";
 
 const BUNDLED = { Site: { name: "bundled" } };
@@ -417,6 +421,170 @@ describe("poll interval (KV reads per isolate)", () => {
     await getDataCacheVersion(env);
     await vi.advanceTimersByTimeAsync(0);
     expect(getCalls()).toBe(base + 1);
+  });
+});
+
+describe("sharing KV reads between the isolates of a data center", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const store = new Map<string, Response>();
+    vi.stubGlobal("caches", {
+      default: {
+        match: async (k: string) => store.get(k)?.clone(),
+        put: async (k: string, r: Response) => void store.set(k, r),
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const site = { DECO_SITE_NAME: "store" };
+  /** A KV whose reads are listed by key. */
+  function spyKV(env: { DECO_KV: KVNamespace }) {
+    const reads: string[] = [];
+    const get = env.DECO_KV.get;
+    env.DECO_KV.get = (k, o) => {
+      reads.push(k);
+      return get(k, o);
+    };
+    return reads;
+  }
+  async function poll(env: Record<string, unknown>) {
+    const { ctx, settle } = makeCtx();
+    maybePollRevision(env, ctx);
+    await settle();
+  }
+  /** Another isolate: same data center cache, no memory of its own. */
+  async function newIsolate(env: Record<string, unknown>) {
+    __resetKvHydrationStateForTests();
+    await ensureBlocksHydrated(env);
+  }
+
+  it("a second isolate takes the revision and the data version from the first", async () => {
+    const { env } = snapshotEnv({ Site: { name: "x" } }, site);
+    await ensureBlocksHydrated(env);
+    await poll(env);
+    await getDataCacheVersion(env);
+    await newIsolate(env);
+    const reads = spyKV(env);
+    await poll(env);
+    expect(await getDataCacheVersion(env)).toBe("");
+    expect(reads).toEqual([]);
+  });
+
+  it("a publish reaches an isolate through the copy another one refreshed", async () => {
+    const { env, store } = snapshotEnv({ Site: { name: "v1" } }, site);
+    await ensureBlocksHydrated(env);
+    await poll(env);
+    const updated = { Site: { name: "v2" } };
+    store.set(SNAP, JSON.stringify(updated));
+    store.set(REV, computeRevision(updated));
+
+    vi.advanceTimersByTime(SHARED_TTL_MS);
+    // The other isolate of the data center: reads KV, shares the new revision.
+    await readShared({
+      key: ["store", REV],
+      ttlMs: SHARED_TTL_MS,
+      load: () => env.DECO_KV.get(REV),
+    });
+    const reads = spyKV(env);
+    await poll(env);
+    expect(loadBlocks()).toEqual(updated);
+    expect(reads.filter((k) => k === SNAP)).toHaveLength(1);
+  });
+
+  it("never reads KV more than once per poll interval, even where the cache keeps nothing", async () => {
+    vi.stubGlobal("caches", {
+      default: { match: async () => undefined, put: async () => {} },
+    });
+    const { env } = snapshotEnv({ Site: { name: "x" } }, site);
+    await ensureBlocksHydrated(env);
+    const reads = spyKV(env);
+    for (let t = 0; t < 300; t++) {
+      await poll(env);
+      await getDataCacheVersion(env);
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(reads.filter((k) => k === REV)).toHaveLength(10);
+    expect(reads.filter((k) => k === "cache:data-version")).toHaveLength(10);
+  });
+
+  it("without DECO_SITE_NAME nothing is shared", async () => {
+    const { env } = snapshotEnv({ Site: { name: "x" } });
+    for (let isolate = 0; isolate < 2; isolate++) {
+      await newIsolate(env);
+      const reads = spyKV(env);
+      await poll(env);
+      await getDataCacheVersion(env);
+      expect(reads).toEqual([REV, "cache:data-version"]);
+    }
+  });
+
+  it("a request that arrives during the first data version read gets the version, not an empty one", async () => {
+    const { env } = snapshotEnv({ Site: { name: "x" } }, site);
+    const answers: ((v: string) => void)[] = [];
+    env.DECO_KV.get = () => new Promise((resolve) => answers.push(resolve));
+    const first = getDataCacheVersion(env);
+    await vi.advanceTimersByTimeAsync(5);
+    const second = getDataCacheVersion(env);
+    await vi.advanceTimersByTimeAsync(5);
+    for (const answer of answers) answer("7");
+    expect(await Promise.all([first, second])).toEqual(["7", "7"]);
+  });
+
+  it("a cache that hangs takes nothing from the time KV has to answer", async () => {
+    const hang = () => new Promise<never>(() => {});
+    vi.stubGlobal("caches", { default: { match: hang, put: hang } });
+    const { env } = snapshotEnv({ Site: { name: "x" } }, site);
+    env.DECO_KV.get = () => new Promise((resolve) => setTimeout(() => resolve("7"), 900));
+    const version = getDataCacheVersion(env);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await version).toBe("7");
+  });
+
+  it("a snapshot read that fails is retried once per poll interval, not on every probe", async () => {
+    const { env, store } = snapshotEnv({ Site: { name: "v1" } }, site);
+    await ensureBlocksHydrated(env);
+    const updated = { Site: { name: "v2" } };
+    store.set(SNAP, JSON.stringify(updated));
+    store.set(REV, computeRevision(updated));
+    const get = env.DECO_KV.get;
+    let down = true;
+    let snapshots = 0;
+    env.DECO_KV.get = (k, o) => {
+      if (k !== SNAP) return get(k, o);
+      snapshots++;
+      return down ? Promise.reject(new Error("kv down")) : get(k, o);
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (let t = 0; t < POLL_INTERVAL_MS; t += PROBE_INTERVAL_MS) {
+      await poll(env);
+      vi.advanceTimersByTime(PROBE_INTERVAL_MS);
+    }
+    expect(snapshots).toBe(1);
+    down = false;
+    await poll(env);
+    expect(loadBlocks()).toEqual(updated);
+  });
+
+  it("an older shared revision neither swaps the content nor downloads it on every probe", async () => {
+    const { env } = snapshotEnv({ Site: { name: "v2" } }, site);
+    await ensureBlocksHydrated(env);
+    const swapped = vi.fn();
+    const off = onChange(swapped);
+    const reads = spyKV(env);
+    const stale = () =>
+      readShared({ key: ["store", REV], ttlMs: SHARED_TTL_MS, load: async () => "older" });
+    for (let t = 0; t < 2; t++) {
+      await stale();
+      await poll(env);
+      vi.advanceTimersByTime(PROBE_INTERVAL_MS);
+    }
+    expect(reads.filter((k) => k === SNAP)).toHaveLength(1);
+    expect(swapped).not.toHaveBeenCalled();
+    if (typeof off === "function") off();
   });
 });
 

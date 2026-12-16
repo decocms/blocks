@@ -24,11 +24,12 @@ its still-present snapshot for free.
 ```
 COLD START (per isolate)   first req → await KV decofile:<own id> → setBlocks()
                            (no id resolvable / key missing → bundled snapshot)
-EVERY REQUEST              throttled (30s default; DECO_KV_POLL_INTERVAL_MS) ctx.waitUntil poll of index:revision:<id>
+EVERY REQUEST              throttled (10s) ctx.waitUntil look at the data center's shared copy of
+                           index:revision:<id> (Cache API, 20s); expired → one isolate reads KV
                            → reload + setBlocks() when it changed
 RESOLUTION                 loadBlocks() — in-memory, synchronous (unchanged)
 PUBLISH (POST /.decofile)  merge delta → setBlocks() → write decofile:<own id> →
-                           sibling isolates converge within one poll interval
+                           sibling isolates converge within about a minute
 KV DOWN / key absent       serve the bundled blocks.gen snapshot (this build's own
                            content — always coherent, never another deploy's)
 ```
@@ -79,7 +80,8 @@ Three consequences worth knowing:
 - **Matching order is exact → KV → glob**, not "matchRedirect → KV". Otherwise a
   glob would win over an exact rule, inverting the precedence. That is why
   `matchRedirect` is split into `matchExactRedirect` / `matchPatternRedirect`.
-- **A redirect edit propagates on a 60s isolate TTL, not the revision poll.**
+- **A redirect edit propagates on TTLs, not the revision poll** (the index: 30s
+  in the isolate + 60s in the data center + 30s in KV; a rule already read: 60s).
   The rules are outside the decofile, so a redirect-only sync leaves the
   snapshot byte identical and `index:revision:<id>` never changes. If that delay
   ever has to be near-zero, the fix is a `index:redirects-revision:<id>` key
@@ -172,6 +174,18 @@ describes "falls back to the bundled snapshot" describes the default mode only.
   (cold start), `maybePollRevision(env, ctx)` (throttled `waitUntil` poll),
   `isFastDeployEnabled` (re-exports `getDeploymentId`).
 - Wired into `packages/tanstack/src/sdk/workerEntry.ts` `handleRequest`, before admin routes.
+
+**KV reads are shared by data center** (`@decocms/blocks/sdk/sharedRead`). KV bills
+every `get`, `cacheTtl` or not, so a key polled by every isolate used to cost one
+read per isolate per interval. `index:revision:<id>`, `cache:data-version`,
+`index:redirects:<id>` and the A/B config (`SITES_KV`) now go through
+`caches.default`: the isolate that finds the copy expired reads KV, the others take
+its answer. Only finished values are shared, never a promise. Workers on one zone share that
+cache, so the copies are named by `DECO_SITE_NAME`; without it nothing is shared and
+each isolate reads KV at its own interval. A publish reaches
+every isolate within about 60 s (KV's 30 s `cacheTtl` + 20 s copy + 10 s probe).
+`DECO_KV_POLL_INTERVAL_MS` (30 s) is the ceiling of one isolate's own KV reads, and
+the poll interval where the Cache API does nothing (`*.workers.dev`).
 
 **Deployment id resolution** (`getDeploymentId`): `env.DECO_DEPLOYMENT_ID` →
 `env.BUILD_HASH` → the build-time `__DECO_BUILD_HASH__` constant. If none
@@ -315,5 +329,5 @@ the bundled snapshot immediately.
   map whenever `getRevision()` changes, so a KV swap picks it up on the next
   request. It still applies to site code that hoists its own
   `loadRedirects(loadBlocks())`.
-- Sub-ms revision polling via the Cache API and per-block granular KV reads are
-  possible future optimizations; the `BlockSource` interface leaves room for them.
+- Per-block granular KV reads are a possible future optimization; the `BlockSource`
+  interface leaves room for them.

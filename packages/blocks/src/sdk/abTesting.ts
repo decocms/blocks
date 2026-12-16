@@ -35,6 +35,8 @@
  * ```
  */
 
+import { readShared } from "./sharedRead";
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -53,8 +55,7 @@ export interface WorkerHandler {
 }
 
 interface KVNamespace {
-	get<T = string>(key: string, type: "json"): Promise<T | null>;
-	get(key: string, type?: "text"): Promise<string | null>;
+	get<T = string>(key: string, options: { type: "json"; cacheTtl?: number }): Promise<T | null>;
 }
 
 /** KV value shape — same as the original cf-gateway config. */
@@ -503,23 +504,31 @@ export async function proxyToFallback(
  * all traffic goes directly to the inner handler (no A/B).
  */
 /**
- * How long a hostname's config (or its absence) is trusted inside one isolate.
- * Without it every request pays a KV read, and a host with no config pays a
- * miss on every one, for a value that changes
- * when someone edits an A/B ratio. The TTL is that edit's propagation delay.
+ * A hostname's config (or its absence) is kept in the isolate, then taken from
+ * the data center's copy, then read from KV. Without them every request pays a
+ * KV read, and a host with no config pays a miss on every one, for a value that
+ * changes when someone edits an A/B ratio. An edit reaches every isolate within
+ * the three added up (30 s + 60 s + KV's own 30 s).
  */
-const SITE_CONFIG_TTL_MS = 60_000;
+const SITE_CONFIG_MEMO_MS = 30_000;
+const SITE_CONFIG_SHARED_MS = 60_000;
+const SITE_CONFIG_KV_CACHE_TTL_S = 30;
+/** How long one request has to refresh it before another tries. */
+const SITE_CONFIG_REFRESH_MS = 5_000;
 
 // Keyed by the binding, which is one object per isolate, so two namespaces
 // (and two tests) never share entries.
 const siteConfigs = new WeakMap<
 	KVNamespace,
-	Map<string, { value: SiteConfig | null; expiresAt: number }>
+	Map<string, { value: SiteConfig | null; expiresAt: number; kvReadAt: number }>
 >();
 
 async function readSiteConfig(
 	kv: KVNamespace,
 	hostname: string,
+	site: unknown,
+	kvBinding: string,
+	ctx?: WorkerExecutionContext,
 ): Promise<SiteConfig | null> {
 	let byHost = siteConfigs.get(kv);
 	if (!byHost) {
@@ -527,10 +536,41 @@ async function readSiteConfig(
 		siteConfigs.set(kv, byHost);
 	}
 	const cached = byHost.get(hostname);
-	if (cached && Date.now() < cached.expiresAt) return cached.value;
+	const now = Date.now();
+	if (cached && now < cached.expiresAt) return cached.value;
+	let kvReadAt = cached?.kvReadAt ?? 0;
+	// An isolate that sat idle may hold a value from long ago: that one is not served.
+	const expiredAt = cached?.expiresAt ?? 0;
+	const usable =
+		now - expiredAt < SITE_CONFIG_REFRESH_MS || now - kvReadAt < SITE_CONFIG_SHARED_MS ? cached : undefined;
+	// The others keep the old value while this request reads, instead of all reading.
+	if (usable) usable.expiresAt = now + SITE_CONFIG_REFRESH_MS;
 	// A failed read throws as before and is not remembered.
-	const value = await kv.get<SiteConfig>(hostname, "json");
-	byHost.set(hostname, { value, expiresAt: Date.now() + SITE_CONFIG_TTL_MS });
+	const read = await readShared({
+		// Workers on one zone share the cache: without a site name, no sharing.
+		key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
+		ttlMs: SITE_CONFIG_SHARED_MS,
+		// Where the shared copy never lands, an isolate still reads KV once a minute.
+		allowLoad: !usable || now - kvReadAt >= SITE_CONFIG_SHARED_MS,
+		load: async () => {
+			const config = await kv.get<SiteConfig>(hostname, {
+				type: "json",
+				cacheTtl: SITE_CONFIG_KV_CACHE_TTL_S,
+			});
+			kvReadAt = now;
+			return config === null ? null : JSON.stringify(config);
+		},
+		waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
+	}).catch((error: unknown) => {
+		if (usable) usable.expiresAt = expiredAt;
+		throw error;
+	});
+	const value = read
+		? read.value === null
+			? null
+			: (JSON.parse(read.value) as SiteConfig)
+		: (usable?.value ?? null);
+	byHost.set(hostname, { value, expiresAt: now + SITE_CONFIG_MEMO_MS, kvReadAt });
 	return value;
 }
 
@@ -566,7 +606,13 @@ export function withABTesting(
 				return handler.fetch(request, env, ctx);
 			}
 
-			const siteConfig = await readSiteConfig(kv, url.hostname);
+			const siteConfig = await readSiteConfig(
+				kv,
+				url.hostname,
+				env.DECO_SITE_NAME,
+				kvBinding,
+				ctx,
+			);
 			if (!siteConfig?.fallbackOrigin) {
 				return handler.fetch(request, env, ctx);
 			}

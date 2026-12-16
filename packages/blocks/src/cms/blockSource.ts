@@ -101,7 +101,7 @@ export class BundledBlockSource implements BlockSource {
  * are modeled.
  */
 export interface KVNamespace {
-  get(key: string, options?: { type?: "text" }): Promise<string | null>;
+  get(key: string, options?: { type?: "text"; cacheTtl?: number }): Promise<string | null>;
   put(
     key: string,
     value: string,
