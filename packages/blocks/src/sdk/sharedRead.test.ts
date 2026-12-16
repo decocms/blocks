@@ -92,6 +92,27 @@ describe("readShared", () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
+  it("waits once, not twice, for a cache that hangs, and does not ask it to write", async () => {
+    const put = vi.fn(() => new Promise<never>(() => {}));
+    vi.stubGlobal("caches", { default: { match: () => new Promise<never>(() => {}), put } });
+    const done = vi.fn();
+    void readShared(opts(async () => "v")).then(done);
+    await vi.advanceTimersByTimeAsync(SHARED_CACHE_TIMEOUT_MS);
+    expect(done).toHaveBeenCalledWith({ value: "v" });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("a null key goes to load and never touches the cache", async () => {
+    const cache = fakeCache();
+    vi.stubGlobal("caches", { default: cache });
+    const load = vi.fn(async () => "v");
+    for (let i = 0; i < 2; i++)
+      expect(await readShared({ ...opts(load), key: null })).toEqual({ value: "v" });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(cache.match).not.toHaveBeenCalled();
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
   it("hands the write to waitUntil instead of holding the caller", async () => {
     vi.stubGlobal("caches", {
       default: { match: async () => undefined, put: () => new Promise(() => {}) },

@@ -180,7 +180,9 @@ every `get`, `cacheTtl` or not, so a key polled by every isolate used to cost on
 read per isolate per interval. `index:revision:<id>`, `cache:data-version`,
 `index:redirects:<id>` and the A/B config (`SITES_KV`) now go through
 `caches.default`: the isolate that finds the copy expired reads KV, the others take
-its answer. Only finished values are shared, never a promise. A publish reaches
+its answer. Only finished values are shared, never a promise. Workers on one zone share that
+cache, so the copies are named by `DECO_SITE_NAME`; without it nothing is shared and
+each isolate reads KV at its own interval. A publish reaches
 every isolate within about 60 s (KV's 30 s `cacheTtl` + 20 s copy + 10 s probe).
 `DECO_KV_POLL_INTERVAL_MS` (30 s) is the ceiling of one isolate's own KV reads, and
 the poll interval where the Cache API does nothing (`*.workers.dev`).

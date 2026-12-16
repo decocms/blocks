@@ -513,6 +513,8 @@ export async function proxyToFallback(
 const SITE_CONFIG_MEMO_MS = 30_000;
 const SITE_CONFIG_SHARED_MS = 60_000;
 const SITE_CONFIG_KV_CACHE_TTL_S = 30;
+/** How long one request has to refresh it before another tries. */
+const SITE_CONFIG_REFRESH_MS = 5_000;
 
 // Keyed by the binding, which is one object per isolate, so two namespaces
 // (and two tests) never share entries.
@@ -524,7 +526,8 @@ const siteConfigs = new WeakMap<
 async function readSiteConfig(
 	kv: KVNamespace,
 	hostname: string,
-	scope: string,
+	site: unknown,
+	kvBinding: string,
 	ctx?: WorkerExecutionContext,
 ): Promise<SiteConfig | null> {
 	let byHost = siteConfigs.get(kv);
@@ -536,9 +539,12 @@ async function readSiteConfig(
 	const now = Date.now();
 	if (cached && now < cached.expiresAt) return cached.value;
 	let kvReadAt = cached?.kvReadAt ?? 0;
+	// The others keep the old value while this request reads, instead of all reading.
+	if (cached) cached.expiresAt = now + SITE_CONFIG_REFRESH_MS;
 	// A failed read throws as before and is not remembered.
 	const read = await readShared({
-		key: [scope, "ab", hostname],
+		// Workers on one zone share the cache: without a site name, no sharing.
+		key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
 		ttlMs: SITE_CONFIG_SHARED_MS,
 		// Where the shared copy never lands, an isolate still reads KV once a minute.
 		allowLoad: !cached || now - kvReadAt >= SITE_CONFIG_SHARED_MS,
@@ -551,6 +557,9 @@ async function readSiteConfig(
 			return config === null ? null : JSON.stringify(config);
 		},
 		waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
+	}).catch((error: unknown) => {
+		if (cached) cached.expiresAt = 0;
+		throw error;
 	});
 	const value = read
 		? read.value === null
@@ -596,7 +605,8 @@ export function withABTesting(
 			const siteConfig = await readSiteConfig(
 				kv,
 				url.hostname,
-				`${String(env.DECO_SITE_NAME ?? "")}:${kvBinding}`,
+				env.DECO_SITE_NAME,
+				kvBinding,
 				ctx,
 			);
 			if (!siteConfig?.fallbackOrigin) {

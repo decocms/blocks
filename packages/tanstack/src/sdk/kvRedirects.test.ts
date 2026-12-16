@@ -184,11 +184,29 @@ describe("lookupExactRedirect — index shared by the data center", () => {
       },
     });
     const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
-    await lookupExactRedirect(enabled(kv), "/p/1");
+    const env = { ...enabled(kv), DECO_SITE_NAME: "store" };
+    await lookupExactRedirect(env, "/p/1");
     clearRedirectCache(); // another isolate of the same data center
-    await lookupExactRedirect(enabled(kv), "/p/2");
+    await lookupExactRedirect(env, "/p/2");
     expect(kv.index).toHaveBeenCalledTimes(1);
+    // A Worker that does not say which site it is takes nobody's index.
+    clearRedirectCache();
+    await lookupExactRedirect(enabled(kv), "/p/3");
+    expect(kv.index).toHaveBeenCalledTimes(2);
     expect(kv.rules).not.toHaveBeenCalled();
+  });
+
+  it("a cache write that hangs holds waitUntil, not the navigation", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("caches", {
+      default: { match: async () => undefined, put: () => new Promise(() => {}) },
+    });
+    const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
+    const waitUntil = vi.fn();
+    const env = { ...enabled(kv), DECO_SITE_NAME: "store" };
+    // No timer advances: it would never resolve if it awaited the write.
+    expect(await lookupExactRedirect(env, "/p/1", "GET", { waitUntil })).toBeNull();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
   });
 
   it("where the cache keeps nothing, the index is still read once per TTL and stays in use", async () => {

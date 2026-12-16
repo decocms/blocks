@@ -2837,7 +2837,12 @@ export function createDecoWorkerEntry(
       // answer where a KV-only exact rule would have.
       const cmsRedirect =
         matchExactRedirect(url.pathname, _redirectMap!, url.search) ??
-        (await lookupExactRedirect(env as Record<string, unknown>, url.pathname, request.method)) ??
+        (await lookupExactRedirect(
+          env as Record<string, unknown>,
+          url.pathname,
+          request.method,
+          ctx,
+        )) ??
         matchPatternRedirect(url.pathname, _redirectMap!);
       if (cmsRedirect) {
         return new Response(null, {

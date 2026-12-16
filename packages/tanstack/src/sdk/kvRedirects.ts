@@ -26,7 +26,7 @@ import {
 } from "@decocms/blocks/cms";
 import { normalizePath, type Redirect, selectExactRedirect } from "@decocms/blocks/sdk/redirects";
 import { readShared } from "@decocms/blocks/sdk/sharedRead";
-import { getFastDeployKV, POLL_CACHE_TTL_S, sharedScope } from "./kvHydration";
+import { getFastDeployKV, POLL_CACHE_TTL_S, sharedKey } from "./kvHydration";
 
 /**
  * How long a lookup (hit OR miss) is trusted inside one isolate.
@@ -98,11 +98,20 @@ interface RedirectIndex {
  */
 export const REDIRECT_INDEX_TIMEOUT_MS = 1_000;
 
+interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 interface IndexKV {
   get(key: string, options?: { cacheTtl?: number }): Promise<string | null>;
 }
 
-async function redirectIndex(kv: IndexKV, id: string, scope: string): Promise<Uint32Array | null> {
+async function redirectIndex(
+  kv: IndexKV,
+  id: string,
+  env: Record<string, unknown>,
+  ctx?: ExecutionContextLike,
+): Promise<Uint32Array | null> {
   const current = G.__decoRedirectIndex;
   if (current?.id === id) {
     if (current.pending) {
@@ -125,13 +134,14 @@ async function redirectIndex(kv: IndexKV, id: string, scope: string): Promise<Ui
     kvReadAt: previous?.kvReadAt ?? 0,
   };
   const pending = readShared({
-    key: [scope, redirectIndexKey(id)],
+    key: sharedKey(env, redirectIndexKey(id)),
     ttlMs: TTL_MS,
     allowLoad: now - entry.kvReadAt >= TTL_MS,
     load: () => {
       entry.kvReadAt = now;
       return kv.get(redirectIndexKey(id), { cacheTtl: POLL_CACHE_TTL_S });
     },
+    waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
   })
     .then((read) => {
       if (!read) return previous?.hashes ?? null;
@@ -249,6 +259,7 @@ export async function lookupExactRedirect(
   env: Record<string, unknown>,
   pathname: string,
   method = "GET",
+  ctx?: ExecutionContextLike,
 ): Promise<Redirect | null> {
   if (method !== "GET" && method !== "HEAD") return null;
   const kv = getFastDeployKV(env);
@@ -258,7 +269,7 @@ export async function lookupExactRedirect(
   if (!deploymentId) return null;
 
   const path = normalizePath(pathname);
-  const index = await redirectIndex(kv, deploymentId, sharedScope(env));
+  const index = await redirectIndex(kv, deploymentId, env, ctx);
   if (index && !hasHash(index, redirectPathHash(path))) return null;
 
   const key = redirectKey(deploymentId, path);

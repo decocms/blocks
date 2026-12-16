@@ -315,6 +315,19 @@ describe("withABTesting — site config memo", () => {
     await wrapped.fetch(new Request(`https://${REAL_HOST}/c`), env, makeCtx());
     expect(kv.get).toHaveBeenCalledTimes(2);
   });
+
+  it("requests that arrive together on an expired config read it once", async () => {
+    vi.useFakeTimers();
+    const kv = makeFakeKv(null);
+    const env = { KV: kv } as unknown as Record<string, unknown>;
+    const handler: WorkerHandler = { fetch: async () => new Response("ok") };
+    const wrapped = withABTesting(handler, { kvBinding: "KV" });
+    const visit = () => wrapped.fetch(new Request(`https://${REAL_HOST}/a`), env, makeCtx());
+    await visit();
+    vi.advanceTimersByTime(61_000);
+    await Promise.all([visit(), visit(), visit()]);
+    expect(kv.get).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("withABTesting — site config shared by the data center", () => {

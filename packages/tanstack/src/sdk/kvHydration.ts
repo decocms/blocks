@@ -119,7 +119,8 @@ const G = globalThis as unknown as {
     kvLastPolledAt?: number;
     /** Last time this isolate itself read the revision from KV. */
     kvRevisionReadAt?: number;
-    /** A revision whose snapshot KV did not have yet, and when that was seen. */
+    /** A revision whose snapshot did not load (failed, or still the old one), and
+     *  when it was last tried. */
     kvPendingRevision?: string;
     kvPendingAt?: number;
     dataVersion?: string | null;
@@ -324,9 +325,14 @@ function waitOrRestart(
     });
 }
 
-/** Whose values these are, in a cache that Workers on one zone share. */
-export function sharedScope(env: Env): string {
-  return String(env.DECO_SITE_NAME ?? "");
+/**
+ * The shared cache key of one of this site's values. Workers on one zone share the
+ * cache, so a Worker that does not say which site it is (`DECO_SITE_NAME`) shares
+ * nothing. Two Workers with the same site name must bind the same `DECO_KV`.
+ */
+export function sharedKey(env: Env, key: string): string[] | null {
+  const site = env.DECO_SITE_NAME;
+  return typeof site === "string" && site !== "" ? [site, key] : null;
 }
 
 /**
@@ -349,7 +355,7 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
   const deploymentId = getDeploymentId(env);
   if (!deploymentId) return; // bundled-only; nothing to poll
 
-  const poll = pollRevisionOnce(kv, deploymentId, sharedScope(env), pollMs);
+  const poll = pollRevisionOnce(kv, deploymentId, env, pollMs);
   // Prefer waitUntil so the work outlives the response; fall back to a
   // fire-and-forget promise (dev / tests) with its rejection swallowed.
   if (ctx?.waitUntil) ctx.waitUntil(poll);
@@ -359,7 +365,7 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
 async function pollRevisionOnce(
   kv: KVNamespace,
   deploymentId: string,
-  scope: string,
+  env: Env,
   pollMs: number,
 ): Promise<void> {
   const d = G.__deco!;
@@ -367,7 +373,7 @@ async function pollRevisionOnce(
   try {
     const source = new KVBlockSource(kv, deploymentId);
     const read = await readShared({
-      key: [scope, revisionKey(deploymentId)],
+      key: sharedKey(env, revisionKey(deploymentId)),
       ttlMs: SHARED_TTL_MS,
       allowLoad: now - (d.kvRevisionReadAt ?? 0) >= pollMs,
       load: () => {
@@ -381,12 +387,13 @@ async function pollRevisionOnce(
     // for a while. Don't download the same megabytes again on every probe.
     if (remoteRevision === d.kvPendingRevision && now - (d.kvPendingAt ?? 0) < pollMs) return;
 
+    // Before the read, so one that throws waits its turn too.
+    d.kvPendingRevision = remoteRevision;
+    d.kvPendingAt = now;
+
     const snapshot = await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S });
     if (!snapshot) return;
-    if (snapshot.revision !== remoteRevision) {
-      d.kvPendingRevision = remoteRevision;
-      d.kvPendingAt = now;
-    }
+    if (snapshot.revision === remoteRevision) d.kvPendingRevision = undefined;
     // Already what is in memory: swapping it would only drop derived caches.
     if (snapshot.revision === getRevision()) return;
     setBlocks(snapshot.blocks, snapshot.revision);
@@ -425,9 +432,12 @@ export async function getDataCacheVersion(env: Env, ctx?: ExecutionContextLike):
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
       readShared({
-        key: [sharedScope(env), DATA_CACHE_VERSION_KEY],
+        key: sharedKey(env, DATA_CACHE_VERSION_KEY),
         ttlMs: SHARED_TTL_MS,
-        allowLoad: now - (d.dataVersionReadAt ?? 0) >= pollMs,
+        // Until a first value exists there is none to keep: a request that arrives while
+        // another's first read is pending does its own, or it would answer "" and
+        // use data under the keys a purge retired.
+        allowLoad: d.dataVersion == null || now - (d.dataVersionReadAt ?? 0) >= pollMs,
         load: () => {
           d.dataVersionReadAt = now;
           return kv.get(DATA_CACHE_VERSION_KEY, { cacheTtl: POLL_CACHE_TTL_S });
