@@ -130,7 +130,8 @@ const G = globalThis as unknown as {
      *  when it was last tried. */
     kvPendingRevision?: string;
     kvPendingAt?: number;
-    /** Revisions this isolate has served and left, newest last. */
+    /** Revisions this isolate has served and left, or that KV contradicted, newest
+     *  last: a shared copy of these may be late. */
     kvLeftRevisions?: string[];
     dataVersion?: string | null;
     dataVersionAt?: number;
@@ -429,6 +430,12 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
 /** A late copy is at most about a minute old: more publishes than this don't fit in it. */
 const MAX_LEFT_REVISIONS = 20;
 
+function leaveRevision(revision: string | null | undefined): void {
+  const left = G.__deco!.kvLeftRevisions ?? [];
+  if (!revision || left.includes(revision)) return;
+  G.__deco!.kvLeftRevisions = [...left, revision].slice(-MAX_LEFT_REVISIONS);
+}
+
 async function pollRevisionOnce(
   kv: KVNamespace,
   deploymentId: string,
@@ -468,10 +475,11 @@ async function pollRevisionOnce(
         });
     if (!snapshot) return;
     if (snapshot.revision === remoteRevision) d.kvPendingRevision = undefined;
+    // KV holds something else: it is the one to ask about this revision.
+    else leaveRevision(remoteRevision);
     // Already what is in memory: swapping it would only drop derived caches.
     if (snapshot.revision === getRevision()) return;
-    const left = getRevision();
-    if (left) d.kvLeftRevisions = [...(d.kvLeftRevisions ?? []), left].slice(-MAX_LEFT_REVISIONS);
+    leaveRevision(getRevision());
     setBlocks(snapshot.blocks, snapshot.revision);
     console.info(`[CMS/KV] decofile refreshed → revision ${snapshot.revision}`);
   } catch (e) {
