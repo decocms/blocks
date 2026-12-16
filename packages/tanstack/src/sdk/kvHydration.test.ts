@@ -534,6 +534,16 @@ describe("sharing KV reads between the isolates of a data center", () => {
     expect(await Promise.all([first, second])).toEqual(["7", "7"]);
   });
 
+  it("a cache that hangs takes nothing from the time KV has to answer", async () => {
+    const hang = () => new Promise<never>(() => {});
+    vi.stubGlobal("caches", { default: { match: hang, put: hang } });
+    const { env } = snapshotEnv({ Site: { name: "x" } }, site);
+    env.DECO_KV.get = () => new Promise((resolve) => setTimeout(() => resolve("7"), 900));
+    const version = getDataCacheVersion(env);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await version).toBe("7");
+  });
+
   it("a snapshot read that fails is retried once per poll interval, not on every probe", async () => {
     const { env, store } = snapshotEnv({ Site: { name: "v1" } }, site);
     await ensureBlocksHydrated(env);

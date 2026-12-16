@@ -34,7 +34,7 @@ import {
   setBlocks,
 } from "@decocms/blocks/cms";
 import { setSpanAttribute } from "@decocms/blocks/sdk/observability";
-import { readShared } from "@decocms/blocks/sdk/sharedRead";
+import { readShared, SHARED_CACHE_TIMEOUT_MS } from "@decocms/blocks/sdk/sharedRead";
 import { KVBlockSource } from "../cms/kvBlockSource";
 
 /**
@@ -409,8 +409,9 @@ async function pollRevisionOnce(
  * every isolate within one poll — no deploy. */
 export const DATA_CACHE_VERSION_KEY = "cache:data-version";
 
-/** Deadline for one `cache:data-version` read. Calibration knob. */
-export const DATA_VERSION_TIMEOUT_MS = 1_000;
+/** Deadline for one `cache:data-version` read: 1 s for KV, after the longest wait for
+ *  the shared cache, so a cache that hangs takes nothing from KV's share. Calibration knob. */
+export const DATA_VERSION_TIMEOUT_MS = SHARED_CACHE_TIMEOUT_MS + 1_000;
 
 /**
  * Current `DATA_CACHE_VERSION_KEY` value, or "" without a `DECO_KV` binding.

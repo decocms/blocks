@@ -323,10 +323,37 @@ describe("withABTesting — site config memo", () => {
     const handler: WorkerHandler = { fetch: async () => new Response("ok") };
     const wrapped = withABTesting(handler, { kvBinding: "KV" });
     const visit = () => wrapped.fetch(new Request(`https://${REAL_HOST}/a`), env, makeCtx());
-    await visit();
-    vi.advanceTimersByTime(61_000);
+    // Steady traffic: a read at 0 s, then the first visit past 60 s reads again.
+    for (let second = 0; second < 60; second++) {
+      await visit();
+      vi.advanceTimersByTime(1_000);
+    }
     await Promise.all([visit(), visit(), visit()]);
     expect(kv.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("after a long idle gap no request is served the old config", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("legacy")),
+    );
+    const config = { workerName: "w", fallbackOrigin: FALLBACK_HOST, abTest: { ratio: 1 } };
+    const kv = makeFakeKv(config);
+    const env = { KV: kv } as unknown as Record<string, unknown>;
+    const handler: WorkerHandler = { fetch: async () => new Response("worker") };
+    const wrapped = withABTesting(handler, { kvBinding: "KV" });
+    const visit = async () => {
+      const request = new Request(`https://${REAL_HOST}/a`, {
+        headers: { "cf-connecting-ip": "1.2.3.4" },
+      });
+      return (await wrapped.fetch(request, env, makeCtx())).text();
+    };
+    expect(await visit()).toBe("worker");
+    kv.get.mockResolvedValue({ ...config, abTest: { ratio: 0 } });
+    vi.advanceTimersByTime(3_600_000);
+    expect(await Promise.all([visit(), visit(), visit()])).toEqual(["legacy", "legacy", "legacy"]);
+    vi.unstubAllGlobals();
   });
 });
 

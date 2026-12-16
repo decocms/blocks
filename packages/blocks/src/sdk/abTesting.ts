@@ -539,15 +539,19 @@ async function readSiteConfig(
 	const now = Date.now();
 	if (cached && now < cached.expiresAt) return cached.value;
 	let kvReadAt = cached?.kvReadAt ?? 0;
+	// An isolate that sat idle may hold a value from long ago: that one is not served.
+	const expiredAt = cached?.expiresAt ?? 0;
+	const usable =
+		now - expiredAt < SITE_CONFIG_REFRESH_MS || now - kvReadAt < SITE_CONFIG_SHARED_MS ? cached : undefined;
 	// The others keep the old value while this request reads, instead of all reading.
-	if (cached) cached.expiresAt = now + SITE_CONFIG_REFRESH_MS;
+	if (usable) usable.expiresAt = now + SITE_CONFIG_REFRESH_MS;
 	// A failed read throws as before and is not remembered.
 	const read = await readShared({
 		// Workers on one zone share the cache: without a site name, no sharing.
 		key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
 		ttlMs: SITE_CONFIG_SHARED_MS,
 		// Where the shared copy never lands, an isolate still reads KV once a minute.
-		allowLoad: !cached || now - kvReadAt >= SITE_CONFIG_SHARED_MS,
+		allowLoad: !usable || now - kvReadAt >= SITE_CONFIG_SHARED_MS,
 		load: async () => {
 			const config = await kv.get<SiteConfig>(hostname, {
 				type: "json",
@@ -558,14 +562,14 @@ async function readSiteConfig(
 		},
 		waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
 	}).catch((error: unknown) => {
-		if (cached) cached.expiresAt = 0;
+		if (usable) usable.expiresAt = expiredAt;
 		throw error;
 	});
 	const value = read
 		? read.value === null
 			? null
 			: (JSON.parse(read.value) as SiteConfig)
-		: (cached?.value ?? null);
+		: (usable?.value ?? null);
 	byHost.set(hostname, { value, expiresAt: now + SITE_CONFIG_MEMO_MS, kvReadAt });
 	return value;
 }

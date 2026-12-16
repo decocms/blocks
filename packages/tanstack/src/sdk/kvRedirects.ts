@@ -25,7 +25,7 @@ import {
   type StoredRedirect,
 } from "@decocms/blocks/cms";
 import { normalizePath, type Redirect, selectExactRedirect } from "@decocms/blocks/sdk/redirects";
-import { readShared } from "@decocms/blocks/sdk/sharedRead";
+import { readShared, SHARED_CACHE_TIMEOUT_MS } from "@decocms/blocks/sdk/sharedRead";
 import { getFastDeployKV, POLL_CACHE_TTL_S, sharedKey } from "./kvHydration";
 
 /**
@@ -96,7 +96,7 @@ interface RedirectIndex {
  * `ensureBlocksHydrated` (`HYDRATION_STALE_MS`) and `getDataCacheVersion`
  * already guard against.
  */
-export const REDIRECT_INDEX_TIMEOUT_MS = 1_000;
+export const REDIRECT_INDEX_TIMEOUT_MS = SHARED_CACHE_TIMEOUT_MS + 1_000;
 
 interface ExecutionContextLike {
   waitUntil(promise: Promise<unknown>): void;
