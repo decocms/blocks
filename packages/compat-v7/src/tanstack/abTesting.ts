@@ -34,7 +34,7 @@
  *
  * Imports nothing but Web APIs: it runs in the worker, never in a page.
  */
-import { readShared } from "./sharedRead.ts";
+import { readShared, SHARED_SECRET_ENV } from "./sharedRead.ts";
 
 /** The part of Cloudflare's `ExecutionContext` the handler passes on. */
 export interface WorkerExecutionContext {
@@ -386,10 +386,11 @@ export function abTestingRoutes<Env = unknown>(
   const readSiteConfig = async (
     kv: KVNamespace,
     hostname: string,
-    site: unknown,
+    env: Record<string, unknown>,
     ctx: WorkerExecutionContext | undefined,
   ): Promise<SiteConfig | null> => {
     const now = Date.now();
+    const site = env.DECO_SITE_NAME;
     const known = configs.get(hostname);
     if (known && now < known.expiresAt) return known.value;
     let kvReadAt = known?.kvReadAt ?? 0;
@@ -401,8 +402,9 @@ export function abTestingRoutes<Env = unknown>(
     if (usable) usable.expiresAt = now + CONFIG_REFRESH_MS;
     // A failed read throws, as in v7, and is not remembered.
     const read = await readShared({
-      // Workers on one zone share the cache: without a site name, no sharing.
+      // Workers on one zone share the cache: without a site name and secret, no sharing.
       key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
+      secret: env[SHARED_SECRET_ENV],
       ttlMs: CONFIG_SHARED_MS,
       // Where the shared copy never lands, an isolate still reads KV once a minute.
       allowLoad: !usable || now - kvReadAt >= CONFIG_SHARED_MS,
@@ -443,12 +445,7 @@ export function abTestingRoutes<Env = unknown>(
     const kv = (env as Record<string, unknown> | undefined)?.[kvBinding] as KVNamespace | undefined;
     if (!kv) return null;
 
-    const siteConfig = await readSiteConfig(
-      kv,
-      url.hostname,
-      (env as Record<string, unknown>).DECO_SITE_NAME,
-      ctx,
-    );
+    const siteConfig = await readSiteConfig(kv, url.hostname, env as Record<string, unknown>, ctx);
     if (!siteConfig?.fallbackOrigin) return null;
 
     if (shouldBypassAB?.(request, url)) return null;

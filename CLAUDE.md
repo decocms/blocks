@@ -126,7 +126,7 @@ Small helpers for any Next.js App Router app, with no hosting assumptions (no CD
 
 ### `@decocms/compat-v7` exports
 
-v7's pure helpers, for sites moved from v7: each one gives v7's output (latest 7.x), pinned by golden and fuzz tests against v7's own code, kept verbatim in `src/__fixtures__/v7/` with pinned hashes (`fixtures.test.ts`; refresh with `git show origin/7.x:packages/blocks/src/<path>`). No v7 runtime: no `ctx`, no invoke, no request scope, no cached loaders. No environment reads. Framework-neutral at the root and these subpaths; anything that needs a framework goes under `/tanstack` or `/nextjs`, which take the binding as an optional peer and never import each other. `tests/compat-v7.guardrail.test.ts` holds those rules and that no other package depends on it.
+v7's pure helpers, for sites moved from v7: each one gives v7's output (latest 7.x), pinned by golden and fuzz tests against v7's own code, kept verbatim in `src/__fixtures__/v7/` with pinned hashes (`fixtures.test.ts`; refresh with `git show origin/7.x:packages/blocks/src/<path>`). No v7 runtime: no `ctx`, no invoke, no request scope, no cached loaders. No environment reads, except `DECO_SITE_NAME` and `DECO_SITE_TOKEN` in `/tanstack/worker` (they name and hide the split's shared KV read). Framework-neutral at the root and these subpaths; anything that needs a framework goes under `/tanstack` or `/nextjs`, which take the binding as an optional peer and never import each other. `tests/compat-v7.guardrail.test.ts` holds those rules and that no other package depends on it.
 
 | Import path | File |
 |---|---|

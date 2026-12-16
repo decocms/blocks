@@ -617,7 +617,7 @@ describe("abTestingRoutes in createDecoWorker", () => {
       );
       const first = vi.fn(async () => legacyOnly);
       const second = vi.fn(async () => null);
-      const site = { DECO_SITE_NAME: "acme" };
+      const site = { DECO_SITE_NAME: "acme", DECO_SITE_TOKEN: "s" };
       await visit(isolate(), first, site);
       const response = await visit(isolate(), second, site);
       expect(response?.headers.get("set-cookie")).toContain("_deco_bucket=");
@@ -626,6 +626,10 @@ describe("abTestingRoutes in createDecoWorker", () => {
       // A Worker that does not say which site it is takes nobody's copy.
       await visit(isolate(), second);
       expect(second).toHaveBeenCalledTimes(1);
+      // Nor one that says it without the site's secret, or with another.
+      await visit(isolate(), second, { DECO_SITE_NAME: "acme" });
+      await visit(isolate(), second, { DECO_SITE_NAME: "acme", DECO_SITE_TOKEN: "other" });
+      expect(second).toHaveBeenCalledTimes(3);
     });
 
     it("a KV failure still throws, and is not remembered", async () => {

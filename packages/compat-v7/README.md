@@ -2,7 +2,7 @@
 
 v7's pure helpers for sites moved from `@decocms/blocks` 7 to 8. Each one gives v7's output, byte for byte, so a migrated site imports it from here instead of keeping its own copy. Tests pin every helper against v7's own code (latest 7.x).
 
-This is not a v7 runtime. There is no `ctx`, no invoke, no request scope and no cached loaders: v8 has none of them, and this package doesn't bring them back. It reads no environment variables.
+This is not a v7 runtime. There is no `ctx`, no invoke, no request scope and no cached loaders: v8 has none of them, and this package doesn't bring them back. It reads no environment variables, except `DECO_SITE_NAME` and `DECO_SITE_TOKEN` in the A/B split (below).
 
 Peer: `@decocms/blocks` (same version). The framework subpaths also use the site's binding: `/tanstack` takes `@decocms/tanstack` (and its `@tanstack/react-start` and `react`), `/nextjs` takes `@decocms/nextjs` (and its `next` and `react`). Those are optional peers; a site installs only its own.
 
@@ -165,7 +165,7 @@ const worker = createDecoWorker({
 export default worker;
 ```
 
-Keep the `DECO_SITE_NAME` var: with it the isolates of a data center share one KV read of the split's config; without it each isolate reads KV on its own.
+Keep the `DECO_SITE_NAME` var and the `DECO_SITE_TOKEN` secret: with both the isolates of a data center share one KV read of the split's config, at an address only this site can compute; without them each isolate reads KV on its own.
 
 - Same KV entry (`{ workerName, fallbackOrigin, abTest: { ratio } }` under the request's hostname), the same buckets (`?_deco_bucket=` override, then a `_deco_bucket=<bucket>:<ratio %>` cookie set under the current ratio, then the client IP's hash), the same cookie and `x-deco-bucket` header, circuit breaker, `shouldBypassAB`, `preHandler` and fallback proxy (hostname written back in `Set-Cookie`, `Location` and 2xx text bodies, streamed). Tests run v7's file next to it.
 - v7 wrapped the whole worker. The handler runs where the worker runs its `routes`: after the CMS redirects, `/deco/_liveness` and the cache purge. For the "worker" bucket it calls the worker back (`worker`), so the page gets the bucket cookie and a worker error falls back to the legacy origin, as in v7; that inner call skips the handler and goes on to the site's other routes and the edge cache, which already lets `_deco_bucket` through on a cached page.
