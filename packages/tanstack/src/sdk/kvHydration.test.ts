@@ -632,6 +632,34 @@ describe("sharing KV reads between the isolates of a data center", () => {
     expect(reads).toEqual([REV, SNAP]);
   });
 
+  it("a late copy of the revision never brings the old content back, a rollback does", async () => {
+    const v1 = { Site: { name: "v1" } };
+    const v2 = { Site: { name: "v2" } };
+    const { env, store: kv } = snapshotEnv(v1, site);
+    await coldStart(env);
+    const publish = (blocks: Record<string, unknown>) => {
+      kv.set(SNAP, JSON.stringify(blocks));
+      kv.set(REV, computeRevision(blocks));
+      vi.advanceTimersByTime(POLL_INTERVAL_MS);
+    };
+    publish(v2);
+    await poll(env);
+    expect(loadBlocks()).toEqual(v2);
+    // Another isolate, which had asked KV before the publish, writes late.
+    vi.advanceTimersByTime(SHARED_TTL_MS);
+    await readShared({
+      key: ["store", REV],
+      secret,
+      ttlMs: SHARED_TTL_MS,
+      load: async () => computeRevision(v1),
+    });
+    await poll(env);
+    expect(loadBlocks()).toEqual(v2);
+    publish(v1);
+    await poll(env);
+    expect(loadBlocks()).toEqual(v1);
+  });
+
   it("a truncated copy is a miss, not content", async () => {
     const blocks = { Site: { name: "x" } };
     const { env } = snapshotEnv(blocks, site);

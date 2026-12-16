@@ -130,6 +130,8 @@ const G = globalThis as unknown as {
      *  when it was last tried. */
     kvPendingRevision?: string;
     kvPendingAt?: number;
+    /** The revision this isolate served before the current one. */
+    kvPreviousRevision?: string | null;
     dataVersion?: string | null;
     dataVersionAt?: number;
     dataVersionReadAt?: number;
@@ -454,13 +456,19 @@ async function pollRevisionOnce(
     d.kvPendingRevision = remoteRevision;
     d.kvPendingAt = now;
 
-    const snapshot = await loadRevision(source, deploymentId, remoteRevision, env, ctx, {
-      cacheTtl: POLL_CACHE_TTL_S,
-    });
+    // Back to the previous revision: a rollback, or a shared copy that is late. Only KV
+    // can tell, so the content comes from there.
+    const snapshot =
+      remoteRevision === d.kvPreviousRevision
+        ? await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S })
+        : await loadRevision(source, deploymentId, remoteRevision, env, ctx, {
+            cacheTtl: POLL_CACHE_TTL_S,
+          });
     if (!snapshot) return;
     if (snapshot.revision === remoteRevision) d.kvPendingRevision = undefined;
     // Already what is in memory: swapping it would only drop derived caches.
     if (snapshot.revision === getRevision()) return;
+    d.kvPreviousRevision = getRevision();
     setBlocks(snapshot.blocks, snapshot.revision);
     console.info(`[CMS/KV] decofile refreshed → revision ${snapshot.revision}`);
   } catch (e) {
@@ -543,6 +551,7 @@ export function __resetKvHydrationStateForTests(): void {
   G.__deco!.kvRevisionReadAt = 0;
   G.__deco!.kvPendingRevision = undefined;
   G.__deco!.kvPendingAt = 0;
+  G.__deco!.kvPreviousRevision = undefined;
   G.__deco!.dataVersion = null;
   G.__deco!.dataVersionAt = 0;
   G.__deco!.dataVersionReadAt = 0;
