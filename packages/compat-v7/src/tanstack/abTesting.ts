@@ -346,6 +346,8 @@ export async function proxyToFallback(
 const CONFIG_MEMO_MS = 30_000;
 const CONFIG_SHARED_MS = 60_000;
 const CONFIG_KV_CACHE_TTL_S = 30;
+/** How long one request has to refresh it before another tries. */
+const CONFIG_REFRESH_MS = 5_000;
 
 interface ConfigEntry {
   value: SiteConfig | null;
@@ -384,15 +386,19 @@ export function abTestingRoutes<Env = unknown>(
   const readSiteConfig = async (
     kv: KVNamespace,
     hostname: string,
+    site: unknown,
     ctx: WorkerExecutionContext | undefined,
   ): Promise<SiteConfig | null> => {
     const now = Date.now();
     const known = configs.get(hostname);
     if (known && now < known.expiresAt) return known.value;
     let kvReadAt = known?.kvReadAt ?? 0;
+    // The others keep the old value while this request reads, instead of all reading.
+    if (known) known.expiresAt = now + CONFIG_REFRESH_MS;
     // A failed read throws, as in v7, and is not remembered.
     const read = await readShared({
-      key: ["ab", kvBinding, hostname],
+      // Workers on one zone share the cache: without a site name, no sharing.
+      key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
       ttlMs: CONFIG_SHARED_MS,
       // Where the shared copy never lands, an isolate still reads KV once a minute.
       allowLoad: !known || now - kvReadAt >= CONFIG_SHARED_MS,
@@ -405,6 +411,9 @@ export function abTestingRoutes<Env = unknown>(
         return config === null || config === undefined ? null : JSON.stringify(config);
       },
       waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
+    }).catch((error: unknown) => {
+      if (known) known.expiresAt = 0;
+      throw error;
     });
     const value = read
       ? read.value === null
@@ -430,7 +439,12 @@ export function abTestingRoutes<Env = unknown>(
     const kv = (env as Record<string, unknown> | undefined)?.[kvBinding] as KVNamespace | undefined;
     if (!kv) return null;
 
-    const siteConfig = await readSiteConfig(kv, url.hostname, ctx);
+    const siteConfig = await readSiteConfig(
+      kv,
+      url.hostname,
+      (env as Record<string, unknown>).DECO_SITE_NAME,
+      ctx,
+    );
     if (!siteConfig?.fallbackOrigin) return null;
 
     if (shouldBypassAB?.(request, url)) return null;

@@ -32,8 +32,8 @@ interface CacheLike {
 
 export interface SharedReadOptions {
   /** Names the value. Workers on one zone share the cache, so it must say whose
-   *  value it is (site, then key). */
-  key: readonly string[];
+   *  value it is (site, then key). `null` when the caller can't say: no sharing. */
+  key: readonly string[] | null;
   /** How long the data center's copy is used. */
   ttlMs: number;
   /** Reads the store. A throw reaches the caller and is never shared. */
@@ -49,18 +49,18 @@ function defaultCache(): CacheLike | null {
   return (caches as unknown as { default?: CacheLike }).default ?? null;
 }
 
-/** `promise`, or `undefined` when it fails or outlives the timeout. */
-async function bounded<T>(promise: Promise<T>): Promise<T | undefined> {
+/** Whether `promise` settled in time, and with what. A failure is settled, with nothing. */
+async function bounded<T>(promise: Promise<T>): Promise<{ inTime: boolean; value?: T }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      promise,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), SHARED_CACHE_TIMEOUT_MS);
+      promise.then((value) => ({ inTime: true, value })),
+      new Promise<{ inTime: boolean }>((resolve) => {
+        timer = setTimeout(() => resolve({ inTime: false }), SHARED_CACHE_TIMEOUT_MS);
       }),
     ]);
   } catch {
-    return undefined;
+    return { inTime: true };
   } finally {
     clearTimeout(timer);
   }
@@ -88,17 +88,18 @@ export async function readShared(
   options: SharedReadOptions,
 ): Promise<{ value: string | null } | undefined> {
   const { key, ttlMs, load, allowLoad = true, waitUntil } = options;
-  const cache = defaultCache();
-  const url = KEY_ORIGIN + key.map(encodeURIComponent).join("/");
+  const cache = key && defaultCache();
+  const url = key ? KEY_ORIGIN + key.map(encodeURIComponent).join("/") : "";
 
   const copy = cache ? await bounded(readCopy(cache, url, ttlMs)) : undefined;
-  if (copy) return copy;
+  if (copy?.value) return copy.value;
   if (!allowLoad) return undefined;
 
   // Before the read: the copy is as old as the question, not as the answer.
   const readAt = Date.now();
   const value = await load();
-  if (cache) {
+  // A cache that just hung is not asked to write: the caller would wait again.
+  if (cache && copy?.inTime) {
     const headers = new Headers({
       "cache-control": `public, max-age=${Math.ceil(ttlMs / 1000)}`,
       [READ_AT_HEADER]: String(readAt),

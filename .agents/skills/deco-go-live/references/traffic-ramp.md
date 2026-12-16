@@ -78,7 +78,8 @@ for the next pages. Clear `_deco_bucket` to get a fresh draw.
 
 Set `abTest.ratio` to `0` in the host's KV entry: every visitor without a
 current cookie draws `fallback`, and old cookies were set under another ratio,
-so they draw again. If the split handler was removed from the code, rollback is
+so they draw again. Isolates keep the entry in memory, so allow up to two
+minutes before every visitor sees the change. If the split handler was removed from the code, rollback is
 a code rollback instead; know which one you have.
 
 ## After 100%

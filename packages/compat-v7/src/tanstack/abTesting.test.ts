@@ -551,10 +551,11 @@ describe("abTestingRoutes in createDecoWorker", () => {
     const visit = (
       routes: ReturnType<typeof abTestingRoutes>,
       get: (...args: never[]) => Promise<SiteConfig | null>,
+      vars: Record<string, unknown> = {},
     ) =>
       routes(
         new Request(`https://${HOST}/p`),
-        { SITES_KV: { get } },
+        { SITES_KV: { get }, ...vars },
         { waitUntil: () => {}, passThroughOnException: () => {} },
       );
     const isolate = () =>
@@ -574,6 +575,16 @@ describe("abTestingRoutes in createDecoWorker", () => {
       expect(get).toHaveBeenCalledTimes(2);
     });
 
+    it("is read once by requests that arrive together when it expires", async () => {
+      vi.useFakeTimers();
+      const get = vi.fn(async () => null);
+      const routes = isolate();
+      await visit(routes, get);
+      vi.advanceTimersByTime(61_000);
+      await Promise.all([visit(routes, get), visit(routes, get), visit(routes, get)]);
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
     it("is taken from the copy another isolate of the data center left", async () => {
       const copies = new Map<string, Response>();
       vi.stubGlobal("caches", {
@@ -588,11 +599,15 @@ describe("abTestingRoutes in createDecoWorker", () => {
       );
       const first = vi.fn(async () => legacyOnly);
       const second = vi.fn(async () => null);
-      await visit(isolate(), first);
-      const response = await visit(isolate(), second);
+      const site = { DECO_SITE_NAME: "acme" };
+      await visit(isolate(), first, site);
+      const response = await visit(isolate(), second, site);
       expect(response?.headers.get("set-cookie")).toContain("_deco_bucket=");
       expect(first).toHaveBeenCalledTimes(1);
       expect(second).not.toHaveBeenCalled();
+      // A Worker that does not say which site it is takes nobody's copy.
+      await visit(isolate(), second);
+      expect(second).toHaveBeenCalledTimes(1);
     });
 
     it("a KV failure still throws, and is not remembered", async () => {
