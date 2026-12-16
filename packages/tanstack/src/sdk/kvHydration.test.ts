@@ -635,6 +635,7 @@ describe("sharing KV reads between the isolates of a data center", () => {
   it("a late copy of the revision never brings the old content back, a rollback does", async () => {
     const v1 = { Site: { name: "v1" } };
     const v2 = { Site: { name: "v2" } };
+    const v3 = { Site: { name: "v3" } };
     const { env, store: kv } = snapshotEnv(v1, site);
     await coldStart(env);
     const publish = (blocks: Record<string, unknown>) => {
@@ -642,10 +643,12 @@ describe("sharing KV reads between the isolates of a data center", () => {
       kv.set(REV, computeRevision(blocks));
       vi.advanceTimersByTime(POLL_INTERVAL_MS);
     };
-    publish(v2);
-    await poll(env);
-    expect(loadBlocks()).toEqual(v2);
-    // Another isolate, which had asked KV before the publish, writes late.
+    for (const blocks of [v2, v3]) {
+      publish(blocks);
+      await poll(env);
+      expect(loadBlocks()).toEqual(blocks);
+    }
+    // Another isolate, which had asked KV before both publishes, writes late.
     vi.advanceTimersByTime(SHARED_TTL_MS);
     await readShared({
       key: ["store", REV],
@@ -654,7 +657,7 @@ describe("sharing KV reads between the isolates of a data center", () => {
       load: async () => computeRevision(v1),
     });
     await poll(env);
-    expect(loadBlocks()).toEqual(v2);
+    expect(loadBlocks()).toEqual(v3);
     publish(v1);
     await poll(env);
     expect(loadBlocks()).toEqual(v1);

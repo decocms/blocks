@@ -130,8 +130,8 @@ const G = globalThis as unknown as {
      *  when it was last tried. */
     kvPendingRevision?: string;
     kvPendingAt?: number;
-    /** The revision this isolate served before the current one. */
-    kvPreviousRevision?: string | null;
+    /** Revisions this isolate has served and left, newest last. */
+    kvLeftRevisions?: string[];
     dataVersion?: string | null;
     dataVersionAt?: number;
     dataVersionReadAt?: number;
@@ -426,6 +426,9 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
   else void poll.catch(() => {});
 }
 
+/** A late copy is at most about a minute old: more publishes than this don't fit in it. */
+const MAX_LEFT_REVISIONS = 20;
+
 async function pollRevisionOnce(
   kv: KVNamespace,
   deploymentId: string,
@@ -456,19 +459,19 @@ async function pollRevisionOnce(
     d.kvPendingRevision = remoteRevision;
     d.kvPendingAt = now;
 
-    // Back to the previous revision: a rollback, or a shared copy that is late. Only KV
+    // Back to a revision already left: a rollback, or a shared copy that is late. Only KV
     // can tell, so the content comes from there.
-    const snapshot =
-      remoteRevision === d.kvPreviousRevision
-        ? await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S })
-        : await loadRevision(source, deploymentId, remoteRevision, env, ctx, {
-            cacheTtl: POLL_CACHE_TTL_S,
-          });
+    const snapshot = d.kvLeftRevisions?.includes(remoteRevision)
+      ? await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S })
+      : await loadRevision(source, deploymentId, remoteRevision, env, ctx, {
+          cacheTtl: POLL_CACHE_TTL_S,
+        });
     if (!snapshot) return;
     if (snapshot.revision === remoteRevision) d.kvPendingRevision = undefined;
     // Already what is in memory: swapping it would only drop derived caches.
     if (snapshot.revision === getRevision()) return;
-    d.kvPreviousRevision = getRevision();
+    const left = getRevision();
+    if (left) d.kvLeftRevisions = [...(d.kvLeftRevisions ?? []), left].slice(-MAX_LEFT_REVISIONS);
     setBlocks(snapshot.blocks, snapshot.revision);
     console.info(`[CMS/KV] decofile refreshed → revision ${snapshot.revision}`);
   } catch (e) {
@@ -551,7 +554,7 @@ export function __resetKvHydrationStateForTests(): void {
   G.__deco!.kvRevisionReadAt = 0;
   G.__deco!.kvPendingRevision = undefined;
   G.__deco!.kvPendingAt = 0;
-  G.__deco!.kvPreviousRevision = undefined;
+  G.__deco!.kvLeftRevisions = undefined;
   G.__deco!.dataVersion = null;
   G.__deco!.dataVersionAt = 0;
   G.__deco!.dataVersionReadAt = 0;
