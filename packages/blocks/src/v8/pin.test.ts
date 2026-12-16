@@ -215,8 +215,14 @@ describe("the previous-index rule", () => {
     expect((await cms.forRelease().resolve<{ text: string }>("header"))[0]?.text).toBe("One");
     await request(cms); // the old index's subtree is cached
     await api.publish(site("Two"));
-    expect(await cms.update()).toEqual({ updated: true });
     const release = api.hold(blockKey(api, "header"));
+    // The poll fetches the changed header before adopting the index
+    // (remoteLoader's warm-up); a slow one holds the adoption 5 s at most.
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const updated = cms.update();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await updated).toEqual({ updated: true });
+    vi.useRealTimers();
 
     const during = cms.forRelease();
     during.prefetch("home");

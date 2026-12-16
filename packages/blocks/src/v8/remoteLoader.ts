@@ -38,7 +38,7 @@
  * Instances are process-wide singletons, like `createCMS`'s.
  */
 
-import { keepAlive } from "./background.ts";
+import { keepAlive, later } from "./background.ts";
 import type { BlockIndex, BlockMeta, IndexEntry } from "./blockMeta.ts";
 import { BlockStore, type FetchedBody } from "./blockStore.ts";
 import { readBoundedJson, readBoundedJsonSized, timeoutSignal } from "./boundedJson.ts";
@@ -94,6 +94,9 @@ interface LatestRead {
   etag: string | null;
   previewHosts: string[] | undefined;
 }
+
+/** The longest a poll waits for a new index's changed bodies before adopting it (`#warmChanged`). */
+const WARM_BEFORE_ADOPT_MS = 5_000;
 
 class RemoteLoader implements Loader, HostedSource {
   readonly [HOSTED] = true as const;
@@ -247,11 +250,41 @@ class RemoteLoader implements Loader, HostedSource {
           : { list: this.#hosts.list, at };
       return false;
     }
+    if (current !== undefined) await this.#warmChanged(current.content, read.content);
     // The adopted release's metadata. No `previewHosts` (none written): every host, as with no latest.json.
     this.#hosts = { list: read.previewHosts ?? "every", at };
     if (current !== undefined) this.#previous = current.content;
     this.#current = { content: read.content, etag: read.etag };
     return current !== undefined;
+  }
+
+  /**
+   * Before a newer index is adopted, fetches the new bodies of the blocks it
+   * changed whose old body this isolate holds: the blocks its pages were
+   * using. Otherwise the first render after a publish finds those pages'
+   * previous walk cached and the current one not, and `choosePin` serves it
+   * on the previous index while it warms: on a cached page (ISR, a CDN) that
+   * old render is what visitors get until the page's next render. A block
+   * this isolate never held is left to be fetched on demand, as before (its
+   * page's previous walk isn't cached either, so it pins the new index). The
+   * adoption waits at most `WARM_BEFORE_ADOPT_MS`; a failed fetch is
+   * ignored, and the request that needs that body fetches it again.
+   */
+  async #warmChanged(before: IndexedContent, after: IndexedContent): Promise<void> {
+    const pending: Promise<unknown>[] = [];
+    for (const [name, entry] of Object.entries(after.blocks)) {
+      const was = before.blocks[name]?.version;
+      if (was === undefined || was === entry.version) continue;
+      if (this.blocks.peek(was) === undefined || this.blocks.peek(entry.version) !== undefined) {
+        continue;
+      }
+      pending.push(this.blocks.get(entry.version, name).catch(() => undefined));
+    }
+    if (pending.length === 0) return;
+    await Promise.race([
+      Promise.all(pending),
+      new Promise<void>((resolve) => later(WARM_BEFORE_ADOPT_MS, resolve)),
+    ]);
   }
 
   /** `latest.json`, revalidating `etag`: `null` for a 304. */

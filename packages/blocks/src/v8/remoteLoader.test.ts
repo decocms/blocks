@@ -267,6 +267,39 @@ describe("polls", () => {
     expect(api.blockFetches()).toBe(0);
   });
 
+  it("before adopting, fetches the new bodies of the changed blocks this isolate held", async () => {
+    const api = cdn();
+    await api.publish(content("One"));
+    const source = hosted();
+    const first = await source.current();
+    const was = first.blocks.SummerSEO?.version as string;
+    await source.blocks.get(was, "SummerSEO");
+    await api.publish(content("Two"));
+    expect(await source.poll()).toEqual({ updated: true });
+    const now = source.peek()?.blocks.SummerSEO?.version as string;
+    expect(now).not.toBe(was);
+    // Held when the index is adopted: a render now pins the new index (pin.ts).
+    expect(source.blocks.peek(now)).toMatchObject({ title: "Two" });
+    expect(api.blockFetches()).toBe(2);
+  });
+
+  it("adopts after WARM_BEFORE_ADOPT_MS when a changed body is slow, and ignores a failed one", async () => {
+    const api = cdn();
+    await api.publish(content("One"));
+    const source = hosted();
+    const first = await source.current();
+    await source.blocks.get(first.blocks.SummerSEO?.version as string, "SummerSEO");
+    await api.publish(content("Two"));
+    const now = api.hashOf("SummerSEO");
+    const release = api.hold(`blocks/${now}.json`);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const polled = source.poll();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await polled).toEqual({ updated: true });
+    expect(source.peek()?.sequence).toBe(2);
+    release();
+  });
+
   it("never adopts a lower or equal sequence (a stale CDN answer never moves it back)", async () => {
     const api = cdn();
     await api.publish(content("One"), { sequence: 5 });
