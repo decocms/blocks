@@ -34,6 +34,7 @@
  *
  * Imports nothing but Web APIs: it runs in the worker, never in a page.
  */
+import { readShared, SHARED_SECRET_ENV } from "./sharedRead.ts";
 
 /** The part of Cloudflare's `ExecutionContext` the handler passes on. */
 export interface WorkerExecutionContext {
@@ -47,7 +48,7 @@ export interface WorkerHandler<Env = unknown> {
 }
 
 interface KVNamespace {
-  get<T = string>(key: string, type: "json"): Promise<T | null>;
+  get<T = string>(key: string, options: { type: "json"; cacheTtl?: number }): Promise<T | null>;
 }
 
 /** KV value shape — same as the original cf-gateway config. */
@@ -335,6 +336,25 @@ export async function proxyToFallback(
   return rewritten;
 }
 
+/**
+ * How long a hostname's config, or its absence, is kept. v7 (latest 7.x) does the
+ * same: KV bills every `get`, and without this every request of a site pays one,
+ * usually for a hostname with no split at all. An edit in KV reaches every isolate
+ * within the memo, the shared copy and KV's own cache added up (about 2 minutes,
+ * as in v7).
+ */
+const CONFIG_MEMO_MS = 30_000;
+const CONFIG_SHARED_MS = 60_000;
+const CONFIG_KV_CACHE_TTL_S = 30;
+/** How long one request has to refresh it before another tries. */
+const CONFIG_REFRESH_MS = 5_000;
+
+interface ConfigEntry {
+  value: SiteConfig | null;
+  expiresAt: number;
+  kvReadAt: number;
+}
+
 /** Marks the handler's own call back into the worker (per handler, so a client can't forge it). */
 const INNER_HEADER = "x-deco-ab-inner";
 
@@ -362,6 +382,54 @@ export function abTestingRoutes<Env = unknown>(
   // within global scope") and the worker fails to start.
   let innerToken: string | undefined;
 
+  const configs = new Map<string, ConfigEntry>();
+  const readSiteConfig = async (
+    kv: KVNamespace,
+    hostname: string,
+    env: Record<string, unknown>,
+    ctx: WorkerExecutionContext | undefined,
+  ): Promise<SiteConfig | null> => {
+    const now = Date.now();
+    const site = env.DECO_SITE_NAME;
+    const known = configs.get(hostname);
+    if (known && now < known.expiresAt) return known.value;
+    let kvReadAt = known?.kvReadAt ?? 0;
+    // An isolate that sat idle may hold a value from long ago: that one is not served.
+    const expiredAt = known?.expiresAt ?? 0;
+    const usable =
+      now - expiredAt < CONFIG_REFRESH_MS || now - kvReadAt < CONFIG_SHARED_MS ? known : undefined;
+    // The others keep the old value while this request reads, instead of all reading.
+    if (usable) usable.expiresAt = now + CONFIG_REFRESH_MS;
+    // A failed read throws, as in v7, and is not remembered.
+    const read = await readShared({
+      // Workers on one zone share the cache: without a site name and secret, no sharing.
+      key: typeof site === "string" && site ? [site, "ab", kvBinding, hostname] : null,
+      secret: env[SHARED_SECRET_ENV],
+      ttlMs: CONFIG_SHARED_MS,
+      // Where the shared copy never lands, an isolate still reads KV once a minute.
+      allowLoad: !usable || now - kvReadAt >= CONFIG_SHARED_MS,
+      load: async () => {
+        const config = await kv.get<SiteConfig>(hostname, {
+          type: "json",
+          cacheTtl: CONFIG_KV_CACHE_TTL_S,
+        });
+        kvReadAt = now;
+        return config === null || config === undefined ? null : JSON.stringify(config);
+      },
+      waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
+    }).catch((error: unknown) => {
+      if (usable) usable.expiresAt = expiredAt;
+      throw error;
+    });
+    const value = read
+      ? read.value === null
+        ? null
+        : (JSON.parse(read.value) as SiteConfig)
+      : (usable?.value ?? null);
+    configs.set(hostname, { value, expiresAt: now + CONFIG_MEMO_MS, kvReadAt });
+    return value;
+  };
+
   return async (request, env, ctx) => {
     innerToken ??= crypto.randomUUID();
     // The handler's own call back into the worker: let the worker serve it.
@@ -377,7 +445,7 @@ export function abTestingRoutes<Env = unknown>(
     const kv = (env as Record<string, unknown> | undefined)?.[kvBinding] as KVNamespace | undefined;
     if (!kv) return null;
 
-    const siteConfig = await kv.get<SiteConfig>(url.hostname, "json");
+    const siteConfig = await readSiteConfig(kv, url.hostname, env as Record<string, unknown>, ctx);
     if (!siteConfig?.fallbackOrigin) return null;
 
     if (shouldBypassAB?.(request, url)) return null;

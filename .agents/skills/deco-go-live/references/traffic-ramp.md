@@ -25,6 +25,7 @@ export default worker;
 ## How a visitor gets a bucket
 
 - The config is a KV entry under the request's **hostname**: `{ workerName, fallbackOrigin, abTest: { ratio } }`, with `ratio` from 0 to 1. Without the binding, without an entry for the host, or without `fallbackOrigin`, the handler returns `null` and the worker serves everyone.
+- Keep the `DECO_SITE_NAME` var in `wrangler.jsonc`: with it the isolates of a data center share one KV read of the config. Without it nothing breaks, but each isolate reads KV on its own, and KV bills every read.
 - The bucket comes from, in order: the `?_deco_bucket=worker|fallback` override; the `_deco_bucket=<bucket>:<ratio %>` cookie, if it was set under the current ratio; the FNV-1a hash of `cf-connecting-ip` against the ratio (a random draw without that header).
 - Every answer that goes through the split carries `x-deco-bucket` (a bypassed request does not). The cookie is set again when the bucket or the ratio changed, so changing the ratio re-draws everyone.
 - The "worker" bucket is the worker called back, so it goes on to the site's other routes, its page cache and the page. If that call throws and `circuitBreaker` is on (the default), the visitor gets the old origin, tagged `fallback`.
@@ -78,7 +79,8 @@ for the next pages. Clear `_deco_bucket` to get a fresh draw.
 
 Set `abTest.ratio` to `0` in the host's KV entry: every visitor without a
 current cookie draws `fallback`, and old cookies were set under another ratio,
-so they draw again. If the split handler was removed from the code, rollback is
+so they draw again. Isolates keep the entry in memory, so allow up to two
+minutes before every visitor sees the change. If the split handler was removed from the code, rollback is
 a code rollback instead; know which one you have.
 
 ## After 100%

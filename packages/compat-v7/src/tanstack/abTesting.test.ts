@@ -240,8 +240,8 @@ async function run(
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const random = vi.spyOn(Math, "random").mockImplementation(rng(c.seed));
   const kv = {
-    get: async (key: string, type: string) => {
-      expect([key, type]).toEqual([HOST, "json"]);
+    get: async (key: string, options: string | { type: string }) => {
+      expect([key, typeof options === "string" ? options : options.type]).toEqual([HOST, "json"]);
       return c.kvValue;
     },
   };
@@ -545,6 +545,102 @@ describe("abTestingRoutes in createDecoWorker", () => {
     const none = setup({}, null);
     const res = await none.get("/p", { cookie: "_deco_bucket=fallback:50" });
     expect([await res.text(), res.headers.get("x-deco-bucket")]).toEqual(["<p>v8</p>", null]);
+  });
+
+  describe("the hostname's config", () => {
+    const visit = (
+      routes: ReturnType<typeof abTestingRoutes>,
+      get: (...args: never[]) => Promise<SiteConfig | null>,
+      vars: Record<string, unknown> = {},
+    ) =>
+      routes(
+        new Request(`https://${HOST}/p`),
+        { SITES_KV: { get }, ...vars },
+        { waitUntil: () => {}, passThroughOnException: () => {} },
+      );
+    const isolate = () =>
+      abTestingRoutes({ worker: () => ({ fetch: async () => new Response("new site") }) });
+    const legacyOnly: SiteConfig = { workerName: "w", fallbackOrigin: LEGACY };
+
+    afterEach(() => vi.useRealTimers());
+
+    it("is read from KV once a minute, a missing one included, not once per request", async () => {
+      vi.useFakeTimers();
+      const get = vi.fn(async () => null);
+      const routes = isolate();
+      for (let second = 0; second < 120; second++) {
+        expect(await visit(routes, get)).toBeNull();
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it("is read once by requests that arrive together when it expires", async () => {
+      vi.useFakeTimers();
+      const get = vi.fn(async () => null);
+      const routes = isolate();
+      // Steady traffic: a read at 0 s, then the first visit past 60 s reads again.
+      for (let second = 0; second < 60; second++) {
+        await visit(routes, get);
+        vi.advanceTimersByTime(1_000);
+      }
+      await Promise.all([visit(routes, get), visit(routes, get), visit(routes, get)]);
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it("is not served from before a long idle gap", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("legacy")),
+      );
+      const get = vi.fn(async (): Promise<SiteConfig | null> => null);
+      const routes = isolate();
+      expect(await visit(routes, get)).toBeNull();
+      get.mockResolvedValue(legacyOnly);
+      vi.advanceTimersByTime(3_600_000);
+      const answers = await Promise.all([visit(routes, get), visit(routes, get)]);
+      expect(answers.map((r) => r !== null)).toEqual([true, true]);
+    });
+
+    it("is taken from the copy another isolate of the data center left", async () => {
+      const copies = new Map<string, Response>();
+      vi.stubGlobal("caches", {
+        default: {
+          match: async (k: string) => copies.get(k)?.clone(),
+          put: async (k: string, r: Response) => void copies.set(k, r),
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("legacy")),
+      );
+      const first = vi.fn(async () => legacyOnly);
+      const second = vi.fn(async () => null);
+      const site = { DECO_SITE_NAME: "acme", DECO_SITE_TOKEN: "s" };
+      await visit(isolate(), first, site);
+      const response = await visit(isolate(), second, site);
+      expect(response?.headers.get("set-cookie")).toContain("_deco_bucket=");
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).not.toHaveBeenCalled();
+      // A Worker that does not say which site it is takes nobody's copy.
+      await visit(isolate(), second);
+      expect(second).toHaveBeenCalledTimes(1);
+      // Nor one that says it without the site's secret, or with another.
+      await visit(isolate(), second, { DECO_SITE_NAME: "acme" });
+      await visit(isolate(), second, { DECO_SITE_NAME: "acme", DECO_SITE_TOKEN: "other" });
+      expect(second).toHaveBeenCalledTimes(3);
+    });
+
+    it("a KV failure still throws, and is not remembered", async () => {
+      const routes = isolate();
+      const get = vi.fn(async (): Promise<SiteConfig | null> => {
+        throw new Error("kv down");
+      });
+      await expect(visit(routes, get)).rejects.toThrow("kv down");
+      get.mockResolvedValue(null);
+      expect(await visit(routes, get)).toBeNull();
+    });
   });
 
   it("a client can't skip the split with the inner-call header", async () => {

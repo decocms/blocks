@@ -70,7 +70,7 @@ candidate.
 
 | Layer | How | Check |
 |---|---|---|
-| Traffic | Set the split ratio back to 0 in the host's KV entry, or remove the route ([traffic-ramp.md](./traffic-ramp.md)) | `x-deco-bucket: fallback` on a fresh visitor |
+| Traffic | Set the split ratio back to 0 in the host's KV entry (up to two minutes to reach every isolate), or remove the route ([traffic-ramp.md](./traffic-ramp.md)) | `x-deco-bucket: fallback` on a fresh visitor |
 | Content | In Studio, make an earlier release current. It becomes a new revision with the next sequence, and isolates adopt it within the interval | `deco releases` lists it as `rollback to <id>`, marked `current` |
 | Code | Roll back the Worker deployment (the Cloudflare dashboard's Deployments, as in this repo's `docs/runbooks/http-error-spike.md`) | `service.version` in telemetry flips back. It is `unknown` unless the site sets it in `telemetry.resource` (e.g. to the commit): set it before go-live |
 
