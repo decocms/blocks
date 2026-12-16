@@ -240,8 +240,8 @@ async function run(
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const random = vi.spyOn(Math, "random").mockImplementation(rng(c.seed));
   const kv = {
-    get: async (key: string, type: string) => {
-      expect([key, type]).toEqual([HOST, "json"]);
+    get: async (key: string, options: string | { type: string }) => {
+      expect([key, typeof options === "string" ? options : options.type]).toEqual([HOST, "json"]);
       return c.kvValue;
     },
   };
@@ -545,6 +545,65 @@ describe("abTestingRoutes in createDecoWorker", () => {
     const none = setup({}, null);
     const res = await none.get("/p", { cookie: "_deco_bucket=fallback:50" });
     expect([await res.text(), res.headers.get("x-deco-bucket")]).toEqual(["<p>v8</p>", null]);
+  });
+
+  describe("the hostname's config", () => {
+    const visit = (
+      routes: ReturnType<typeof abTestingRoutes>,
+      get: (...args: never[]) => Promise<SiteConfig | null>,
+    ) =>
+      routes(
+        new Request(`https://${HOST}/p`),
+        { SITES_KV: { get } },
+        { waitUntil: () => {}, passThroughOnException: () => {} },
+      );
+    const isolate = () =>
+      abTestingRoutes({ worker: () => ({ fetch: async () => new Response("new site") }) });
+    const legacyOnly: SiteConfig = { workerName: "w", fallbackOrigin: LEGACY };
+
+    afterEach(() => vi.useRealTimers());
+
+    it("is read from KV once a minute, a missing one included, not once per request", async () => {
+      vi.useFakeTimers();
+      const get = vi.fn(async () => null);
+      const routes = isolate();
+      for (let second = 0; second < 120; second++) {
+        expect(await visit(routes, get)).toBeNull();
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it("is taken from the copy another isolate of the data center left", async () => {
+      const copies = new Map<string, Response>();
+      vi.stubGlobal("caches", {
+        default: {
+          match: async (k: string) => copies.get(k)?.clone(),
+          put: async (k: string, r: Response) => void copies.set(k, r),
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("legacy")),
+      );
+      const first = vi.fn(async () => legacyOnly);
+      const second = vi.fn(async () => null);
+      await visit(isolate(), first);
+      const response = await visit(isolate(), second);
+      expect(response?.headers.get("set-cookie")).toContain("_deco_bucket=");
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).not.toHaveBeenCalled();
+    });
+
+    it("a KV failure still throws, and is not remembered", async () => {
+      const routes = isolate();
+      const get = vi.fn(async (): Promise<SiteConfig | null> => {
+        throw new Error("kv down");
+      });
+      await expect(visit(routes, get)).rejects.toThrow("kv down");
+      get.mockResolvedValue(null);
+      expect(await visit(routes, get)).toBeNull();
+    });
   });
 
   it("a client can't skip the split with the inner-call header", async () => {
