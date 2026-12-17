@@ -94,6 +94,8 @@ class CMSInstance {
   #telemetryRead: { content: IndexedContent; at: number } | undefined;
   /** One handle per block map, so the same config returns the same object. */
   readonly #handles = new WeakMap<Blocks, CMS>();
+  /** Whether clients walk the redirects block with the page (see `REDIRECTS_IN_WALK`). */
+  redirectsInWalk = true;
   /**
    * When the next check is due. The first is on the first `client()`, not
    * at construction: Workers read `Date.now()` as 0 at module scope.
@@ -317,6 +319,7 @@ class CMSInstance {
       ...inputs,
       onCollision: (name) => this.#warnCollision(name),
       telemetry: this.#telemetry?.forClient(),
+      redirectsInWalk: this.redirectsInWalk,
     });
   }
 
@@ -359,6 +362,15 @@ function settingsBody(content: IndexedContent): unknown {
 const INSTANCE = Symbol.for("decocms.blocks.cms.instance");
 
 /**
+ * `cms[REDIRECTS_IN_WALK](false)`: the clients of every handle on this
+ * content stop fetching the redirects block with the page they read (the
+ * page's wave and the previous-index rule); `client.redirects()` still reads
+ * it on demand. For a binding that answers redirects from elsewhere (the
+ * TanStack worker, from KV). Symbol-keyed: not part of the documented `CMS`.
+ */
+export const REDIRECTS_IN_WALK = Symbol.for("decocms.blocks.cms.redirectsInWalk");
+
+/**
  * What `createCMS` returns: the shared instance plus the block map of this
  * call. Every handle on one content root shares its content, caps and
  * telemetry; each resolves with the block map it was created with.
@@ -375,6 +387,11 @@ class CMSHandle implements CMS {
   /** The shared instance (tests use it to tell whether two handles share one). */
   get [INSTANCE](): CMSInstance {
     return this.#instance;
+  }
+
+  /** See `REDIRECTS_IN_WALK`. */
+  [REDIRECTS_IN_WALK](value: boolean): void {
+    this.#instance.redirectsInWalk = value;
   }
 
   client(options: ClientOptions = {}): Client {

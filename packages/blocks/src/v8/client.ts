@@ -14,6 +14,7 @@
 import { keepAlive } from "./background.ts";
 import {
   entriesOf,
+  entryOf,
   type IndexedContent,
   REDIRECTS_TYPE,
   redirectsBlockOf,
@@ -59,7 +60,17 @@ interface ClientOptions {
   campaigns?: Overrides;
   onCollision?: (name: string) => void;
   telemetry?: ClientTelemetry;
+  /**
+   * Whether `prefetch()` and the pin's walk include the redirects block
+   * (default). A binding that answers redirects elsewhere (the TanStack
+   * worker, from KV) turns it off so the block is fetched only when
+   * `redirects()` asks for it.
+   */
+  redirectsInWalk?: boolean;
 }
+
+/** `client[REDIRECTS_VERSION]()`: see the method. `Symbol.for`, so a binding reads it without importing it. */
+export const REDIRECTS_VERSION = Symbol.for("decocms.blocks.client.redirectsVersion");
 
 /** What `client.list()` throws: it was removed, and what to read instead. */
 export const LIST_REMOVED =
@@ -140,9 +151,31 @@ export class CMSClient implements Client {
     keepAlive(
       this.#pin(name).then((pinned) => {
         if ("error" in pinned) return;
-        return pinned.pin.wave(walk(pinned.pin.content, rootsOf(pinned.pin.content, name)));
+        return pinned.pin.wave(
+          walk(
+            pinned.pin.content,
+            rootsOf(pinned.pin.content, name, this.#options.redirectsInWalk !== false),
+          ),
+        );
       }),
     );
+  }
+
+  /**
+   * For a binding that keeps the rules elsewhere (the TanStack worker, in
+   * KV): the redirects block's stored version (the hash its body is saved
+   * under) in the index this client pins, read from the index alone; `null`
+   * when there is no redirects block or no stored version (local content, a
+   * draft). Symbol-keyed: not part of the documented `Client`.
+   */
+  async [REDIRECTS_VERSION](): Promise<Result<string | null>> {
+    const pinned = await this.#pin();
+    if ("error" in pinned) return this.#fail(pinned.error);
+    const content = pinned.pin.content;
+    const name = redirectsBlockOf(content);
+    if (name === null || content.draft || content.held?.has(name)) return [null, null];
+    const version = entryOf(content, name)?.version;
+    return [version ? version : null, null];
   }
 
   async redirects(): Promise<Result<Redirect[]>> {
@@ -212,7 +245,7 @@ export class CMSClient implements Client {
   #pin(name?: string): Promise<Pinned> {
     this.#pinned ??= this.#select().then((selected): Pinned => {
       if ("error" in selected) return selected;
-      const pin = choosePin(selected.selection, name);
+      const pin = choosePin(selected.selection, name, this.#options.redirectsInWalk !== false);
       this.#revision = pin.content.revision;
       return {
         pin,
