@@ -38,7 +38,7 @@ The generator writes warnings you should not ignore:
 | Reference | Load it when |
 |---|---|
 | [`references/annotations.md`](./references/annotations.md) | Writing JSDoc on a prop: which tags the generator reads, how values are coerced, `@hide` vs `@ignore`, `@options` lists, `/** */` vs `//` |
-| [`references/formats-and-widgets.md`](./references/formats-and-widgets.md) | Picking a widget: image, video, color, rich text, HTML, textarea, date, secret; `@format` on a field or on a type alias; which formats `deco check` validates; a site widget of your own (`@widget`, `defineWidget`, `WidgetHost`, the `/deco/widgets/<name>` route on TanStack Start and Next.js) |
+| [`references/formats-and-widgets.md`](./references/formats-and-widgets.md) | Picking a widget: image, video, color, rich text, HTML, textarea, date, secret; `@format` on a field or on a type alias; which formats `deco check` validates; a site widget of your own, which replaces the field's form (`@widget`, `defineWidget`, `pickAsset`, `WidgetHost`, the `/deco/widgets/<name>` route on TanStack Start and Next.js) |
 | [`references/types-to-fields.md`](./references/types-to-fields.md) | A field came out as the wrong kind: selects, variant pickers, section pickers, `Lazy<T>`, fields a loader can fill, hidden or missing props |
 | [`references/shapes-that-break-the-form.md`](./references/shapes-that-break-the-form.md) | Designing arrays, relations and variants: sibling inline types, keyed relations, null holes, variants as a union |
 | [`references/content-hygiene.md`](./references/content-hygiene.md) | Reviewing a section for editors: empty props, dead fields, layout controls, removing or renaming a field that has saved content |

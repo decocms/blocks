@@ -115,23 +115,28 @@ For what an image field's `@description` should say about sizes, see the
 
 When no built-in widget fits a field (pins on an image, a focal point, a
 seat map), the site can write its own: a React component, served by the site
-on its own origin, that the deco Editor shows in an iframe above the field's
-default form. The editor runs no site code. The widget page and the editor
-exchange only the field's JSON value (`@decocms/blocks/widget`; the messages
-are `WIDGET_MESSAGE` in `@decocms/blocks/protocol`).
+on its own origin, that the deco Editor shows in an iframe **in place of** the
+field's default form. The editor runs no site code. The widget page and the
+editor exchange only the field's JSON value (`@decocms/blocks/widget`; the
+messages are `WIDGET_MESSAGE` in `@decocms/blocks/protocol`).
 
 Reach for one only when clicking through the default form is the real
 problem. A widget is code to keep working; a `@title` and a `@titleBy` are not.
 
-### Keep the type a plain data type
+### The widget replaces the form
 
-The default form stays under the widget and is the fallback: the editor shows
-it alone when it has no preview origin, when the widget page doesn't say it
-is ready within 8 seconds of the iframe's `load` or reports an error, and in
-JSON mode. Agents and the
-`deco` CLI edit the same value without the widget. So the type is ordinary
-data (`{ x: number; y: number }[]`), every field has a `@title`, and nothing
-in it only makes sense to the widget.
+While the widget loads and works, the editor shows only the widget: the
+field's form is not rendered. So the widget must edit **every** field the
+content needs (the image, each pin's product, removing a pin), not only the
+part that needs a custom UI. A field the widget doesn't show can't be edited
+in the editor, except in JSON mode.
+
+The default form is the fallback: the editor shows it instead when it has no
+preview origin, when the widget page doesn't say it is ready within 8 seconds
+of the iframe's `load` or reports an error, and in JSON mode. Agents and the
+`deco` CLI edit the same value without the widget. So keep the type ordinary
+data (`{ x: number; y: number }[]`), every field with a `@title`, and nothing
+in it that only makes sense to the widget.
 
 ### Mark the type
 
@@ -181,41 +186,75 @@ Run `deco schema`, then `deco schema push` so the editor gets the new schema.
 ### Write the widget
 
 `defineWidget` takes a component that gets `value` (`undefined` while the field
-is empty), `onChange`, `schema`, `locale` and `readOnly`. List each widget under
-its name.
+is empty), `onChange`, `pickAsset`, `schema`, `locale` and `readOnly`. List each
+widget under its name.
 
 ```tsx
 // src/widgets.tsx
 import { defineWidget } from "@decocms/blocks/widget";
 import type { HotspotBanner } from "./sections/HotspotBanner";
 
-const hotspots = defineWidget<HotspotBanner>(({ value, onChange, readOnly }) => {
-  if (!value?.image) return <p>Choose the image below, then click it to add pins.</p>;
-  const pins = value.pins ?? [];
+const hotspots = defineWidget<HotspotBanner>(({ value, onChange, readOnly, pickAsset }) => {
+  const image = value?.image ?? "";
+  const pins = value?.pins ?? [];
+  const save = (next: Partial<HotspotBanner>) => onChange({ ...value, image, pins, ...next });
   const percent = (offset: number, size: number) => Math.round((offset / size) * 1000) / 10;
   return (
-    <button
-      type="button"
-      disabled={readOnly}
-      aria-label="Add a pin where you click"
-      style={{ position: "relative", display: "block", width: "100%", padding: 0, border: 0 }}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        const pin = {
-          x: percent(event.clientX - box.left, box.width),
-          y: percent(event.clientY - box.top, box.height),
-          product: "",
-        };
-        onChange({ ...value, pins: [...pins, pin] });
-      }}
-    >
-      <img src={value.image} alt="" style={{ display: "block", width: "100%" }} />
-      {pins.map((pin, index) => (
-        <span key={index} style={{ position: "absolute", left: `${pin.x}%`, top: `${pin.y}%` }}>
-          {index + 1}
-        </span>
-      ))}
-    </button>
+    <div>
+      <button
+        type="button"
+        disabled={readOnly}
+        onClick={async () => {
+          const url = await pickAsset({ accept: "image" });
+          if (url) save({ image: url });
+        }}
+      >
+        {image ? "Change image" : "Choose image"}
+      </button>
+      {image && (
+        <button
+          type="button"
+          disabled={readOnly}
+          aria-label="Add a pin where you click"
+          style={{ position: "relative", display: "block", width: "100%", padding: 0, border: 0 }}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect();
+            const x = percent(event.clientX - box.left, box.width);
+            const y = percent(event.clientY - box.top, box.height);
+            save({ pins: [...pins, { x, y, product: "" }] });
+          }}
+        >
+          <img src={image} alt="" style={{ display: "block", width: "100%" }} />
+          {pins.map((pin, index) => (
+            <span key={index} style={{ position: "absolute", left: `${pin.x}%`, top: `${pin.y}%` }}>
+              {index + 1}
+            </span>
+          ))}
+        </button>
+      )}
+      <ol>
+        {pins.map((pin, index) => (
+          <li key={index}>
+            <input
+              aria-label={`Product of pin ${index + 1}`}
+              value={pin.product}
+              readOnly={readOnly}
+              onChange={(event) => {
+                const product = event.target.value;
+                save({ pins: pins.map((p, i) => (i === index ? { ...p, product } : p)) });
+              }}
+            />
+            <button
+              type="button"
+              disabled={readOnly}
+              onClick={() => save({ pins: pins.filter((_, i) => i !== index) })}
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 });
 
@@ -226,13 +265,27 @@ export const widgets = { hotspots };
   doesn't edit (`{ ...value, pins }`), or they are lost.
 - Send JSON only: no `Date`, function or class instance. The editor checks
   every value against the field's schema and drops one that doesn't fit.
-- A value the editor sends later (someone edited the form below) replaces the
+- A value the editor sends later (an edit in JSON mode, an undo) replaces the
   widget's. Keep no state that disagrees with `value`.
 - With `readOnly`, show the value and don't edit it (`onChange` sends nothing).
 - `schema` is the editor's resolved schema, which may hold the editor's own
   types (`block-ref`, `inline-union`), not the JSON Schema `deco schema`
   wrote. Don't depend on its exact shape; the widget knows its type.
 - The iframe's height follows the widget's content; there is nothing to size.
+
+### Pick an image, video or file
+
+`pickAsset({ accept: "image" | "video" | "file" })` opens the editor's own
+asset picker, the one its image and file fields use, with the library, upload
+and drop. It resolves to the chosen asset's URL, as those fields store it, or
+`null`. The widget never uploads and never sees a credential: it gets a URL,
+and keeps it by putting it in the value with `onChange`, as above.
+
+- Call it from a click handler. The editor may refuse a request without a
+  user gesture, and opens one picker at a time; both answer `null`.
+- It resolves `null` at once, sending nothing, while the field is read-only
+  and in an editor that can't pick assets (one older than the feature).
+- A `null` is not an error: leave the value as it was.
 
 ### Mount the route
 
@@ -305,3 +358,5 @@ others (`withStudioCsp` on every path).
 | The editor shows the form and a notice, no widget | No route, a name that isn't in `widgets` (the page says so), the page blocked by `frame-ancestors`, or the schema not pushed |
 | No widget and no notice | `@widget` on a section's own `Props` (ignored: put the data in a field), or a name that breaks the name rule |
 | An edit in the widget isn't saved | The value doesn't fit the schema (the editor drops it), the field is read-only, or `onChange` got only part of the value |
+| A field can't be edited in the editor | The widget doesn't show it: the widget replaces the form, so it must edit every field |
+| `pickAsset` always resolves `null` | Not called from a click, the field is read-only, another picker is open, or the editor predates asset picking |
