@@ -166,9 +166,9 @@ async function versionOf(client: Client): Promise<string | null> {
   return version ?? null;
 }
 
-/** Stops every client of `cms` fetching the redirects block with its page (KV answers instead). */
+/** Stops every client of `cms` fetching the redirects block with its page (the worker reads redirects itself). */
 export function keepRedirectsOutOfWalk(cms: CMS): void {
-  const set = (cms as unknown as Record<symbol, unknown>)[REDIRECTS_IN_WALK];
+  const set = (cms as unknown as Record<symbol, unknown> | undefined)?.[REDIRECTS_IN_WALK];
   if (typeof set === "function") set.call(cms, false);
 }
 
@@ -269,6 +269,13 @@ export function createKvRedirects(
     return value;
   }
 
+  const kvOf = (env: unknown): RedirectsKV | undefined => {
+    const kv = (env as Record<string, unknown> | null | undefined)?.[binding] as
+      | RedirectsKV
+      | undefined;
+    return kv && typeof kv.get === "function" ? kv : undefined;
+  };
+
   return {
     get active() {
       return active;
@@ -277,10 +284,8 @@ export function createKvRedirects(
       const version = await versionOf(client);
       // Local content or a draft: the block is the only place its rules are.
       if (!version) return { kind: "fallback" };
-      const kv = (env as Record<string, unknown> | null | undefined)?.[binding] as
-        | RedirectsKV
-        | undefined;
-      if (!kv || typeof kv.get !== "function") {
+      const kv = kvOf(env);
+      if (!kv) {
         warnOnce("binding", `no ${binding} binding; reading the Redirects block instead`);
         return missingResult();
       }
