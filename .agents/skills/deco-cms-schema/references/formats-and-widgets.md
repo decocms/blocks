@@ -110,3 +110,198 @@ editors keep pasting URLs even after a picker arrives. Title it "Video
 
 For what an image field's `@description` should say about sizes, see the
 `deco-images-media` skill.
+
+## Site widgets
+
+When no built-in widget fits a field (pins on an image, a focal point, a
+seat map), the site can write its own: a React component, served by the site
+on its own origin, that the deco Editor shows in an iframe above the field's
+default form. The editor runs no site code. The widget page and the editor
+exchange only the field's JSON value (`@decocms/blocks/widget`; the messages
+are `WIDGET_MESSAGE` in `@decocms/blocks/protocol`).
+
+Reach for one only when clicking through the default form is the real
+problem. A widget is code to keep working; a `@title` and a `@titleBy` are not.
+
+### Keep the type a plain data type
+
+The default form stays under the widget and is the fallback: the editor shows
+it alone when it has no preview origin, when the widget page doesn't say it
+is ready within 8 seconds of the iframe's `load` or reports an error, and in
+JSON mode. Agents and the
+`deco` CLI edit the same value without the widget. So the type is ordinary
+data (`{ x: number; y: number }[]`), every field has a `@title`, and nothing
+in it only makes sense to the widget.
+
+### Mark the type
+
+`@widget <name>` on an interface or type alias applies to every field of that
+type; on a field, to that field. `deco schema` writes `"widget": "<name>"`.
+The editor shows a widget on a **field** only: `@widget` on a section's own
+`Props` is ignored, so make the widget's data one field of the section.
+A name is lower-case letters, digits and `-`, 1 to 64 characters, not starting
+with `-`; the editor ignores any other value and shows the default form.
+
+The widget gets the value of the field the tag is on, nothing else. Put the tag
+on the type that holds everything the widget needs: here the image and its pins
+together, not `pins` alone.
+
+```ts
+import type { ImageWidget } from "@decocms/compat-v7/types/widgets";
+
+/** @titleBy product */
+export interface Pin {
+  /** @title Left (%) */
+  x: number;
+  /** @title Top (%) */
+  y: number;
+  /** @title Product slug */
+  product: string;
+}
+
+/**
+ * @title Banner with pins
+ * @widget hotspots
+ */
+export interface HotspotBanner {
+  /** @title Image */
+  image: ImageWidget;
+  /** @title Pins */
+  pins: Pin[];
+}
+
+export interface Props {
+  /** @title Banner */
+  banner: HotspotBanner;
+}
+```
+
+Run `deco schema`, then `deco schema push` so the editor gets the new schema.
+
+### Write the widget
+
+`defineWidget` takes a component that gets `value` (`undefined` while the field
+is empty), `onChange`, `schema`, `locale` and `readOnly`. List each widget under
+its name.
+
+```tsx
+// src/widgets.tsx
+import { defineWidget } from "@decocms/blocks/widget";
+import type { HotspotBanner } from "./sections/HotspotBanner";
+
+const hotspots = defineWidget<HotspotBanner>(({ value, onChange, readOnly }) => {
+  if (!value?.image) return <p>Choose the image below, then click it to add pins.</p>;
+  const pins = value.pins ?? [];
+  const percent = (offset: number, size: number) => Math.round((offset / size) * 1000) / 10;
+  return (
+    <button
+      type="button"
+      disabled={readOnly}
+      aria-label="Add a pin where you click"
+      style={{ position: "relative", display: "block", width: "100%", padding: 0, border: 0 }}
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        const pin = {
+          x: percent(event.clientX - box.left, box.width),
+          y: percent(event.clientY - box.top, box.height),
+          product: "",
+        };
+        onChange({ ...value, pins: [...pins, pin] });
+      }}
+    >
+      <img src={value.image} alt="" style={{ display: "block", width: "100%" }} />
+      {pins.map((pin, index) => (
+        <span key={index} style={{ position: "absolute", left: `${pin.x}%`, top: `${pin.y}%` }}>
+          {index + 1}
+        </span>
+      ))}
+    </button>
+  );
+});
+
+export const widgets = { hotspots };
+```
+
+- `onChange` takes the field's **whole** value: spread the parts the widget
+  doesn't edit (`{ ...value, pins }`), or they are lost.
+- Send JSON only: no `Date`, function or class instance. The editor checks
+  every value against the field's schema and drops one that doesn't fit.
+- A value the editor sends later (someone edited the form below) replaces the
+  widget's. Keep no state that disagrees with `value`.
+- With `readOnly`, show the value and don't edit it (`onChange` sends nothing).
+- `schema` is the editor's resolved schema, which may hold the editor's own
+  types (`block-ref`, `inline-union`), not the JSON Schema `deco schema`
+  wrote. Don't depend on its exact shape; the widget knows its type.
+- The iframe's height follows the widget's content; there is nothing to size.
+
+### Mount the route
+
+The editor frames `<preview origin>/deco/widgets/<name>`. The page renders
+`WidgetHost` with the widgets and the binding's `studioOrigins()`, the exact
+editor origins it talks to (the Studio channel's list).
+
+**TanStack Start**: `src/routes/deco/widgets/$name.tsx`. `createDecoWorker`
+lets `GET /deco/widgets/<name>` reach the app (no CMS redirect, `routes` or
+`pageCache`) with `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`
+and the `frame-ancestors` every page gets; any other `/deco/` path stays a 404.
+
+```tsx
+import { WidgetHost } from "@decocms/blocks/widget";
+import { studioOrigins } from "@decocms/tanstack";
+import { createFileRoute } from "@tanstack/react-router";
+import { widgets } from "../../../widgets";
+
+export const Route = createFileRoute("/deco/widgets/$name")({
+  // Read on the server, so DECO_STUDIO_ORIGIN reaches the browser with the page.
+  loader: () => ({ trustedOrigins: studioOrigins() }),
+  component: WidgetPage,
+});
+
+function WidgetPage() {
+  const { name } = Route.useParams();
+  const { trustedOrigins } = Route.useLoaderData();
+  return <WidgetHost name={name} widgets={widgets} trustedOrigins={trustedOrigins} />;
+}
+```
+
+**Next.js**: `app/deco/widgets/[name]/page.tsx`, plus a client module: the
+widgets are functions, which a Server Component can't pass to a client one.
+
+```tsx
+// app/deco/widgets/[name]/SiteWidget.tsx
+"use client";
+import { WidgetHost } from "@decocms/blocks/widget";
+import { widgets } from "../../../../src/widgets";
+
+export function SiteWidget(props: { name: string; trustedOrigins: readonly string[] }) {
+  return <WidgetHost {...props} widgets={widgets} />;
+}
+
+// app/deco/widgets/[name]/page.tsx
+import { studioOrigins } from "@decocms/nextjs";
+import { SiteWidget } from "./SiteWidget";
+
+export const dynamic = "force-dynamic"; // never cached, origins read per request
+
+export default async function Page({ params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params;
+  return <SiteWidget name={name} trustedOrigins={studioOrigins()} />;
+}
+```
+
+`draftProxy` passes the path to the page with no draft, visitor or
+assignments, and `noindex`; `force-dynamic` makes Next answer `private,
+no-store`. In a proxy of your own, `rewriteToDraftRoute` and
+`rewriteToAssignmentsRoute` leave the path alone; send the `noindex` yourself,
+for example a `next.config` `headers()` rule for `/deco/widgets/:name` with
+`X-Robots-Tag: noindex`. The page needs the same `frame-ancestors` as the
+others (`withStudioCsp` on every path).
+
+### When it doesn't show
+
+| Symptom | Cause |
+|---|---|
+| The page says to open it in the deco Editor | Opened outside the editor's frame, or framed by an origin not in `studioOrigins()` (a local Studio: `DECO_STUDIO_ORIGIN`) |
+| The editor shows the form and a notice, no widget | No route, a name that isn't in `widgets` (the page says so), the page blocked by `frame-ancestors`, or the schema not pushed |
+| No widget and no notice | `@widget` on a section's own `Props` (ignored: put the data in a field), or a name that breaks the name rule |
+| An edit in the widget isn't saved | The value doesn't fit the schema (the editor drops it), the field is read-only, or `onChange` got only part of the value |

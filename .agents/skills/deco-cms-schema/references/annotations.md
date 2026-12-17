@@ -44,7 +44,8 @@ not read a JSDoc that sits on the same line, right after the opening brace.
 | `@minLength` `@maxLength` | Numbers |
 | `@minItems` `@maxItems` `@minProperties` `@maxProperties` | Numbers |
 | `@readOnly` `@writeOnly` `@deprecated` `@uniqueItems` | Booleans |
-| Any other tag (`@pattern`, `@placeholder`, `@widget`, `@icon`, `@mode`…) | Passed through as a string. The generator gives it no meaning; whether Studio does is Studio's call |
+| `@widget <name>` | `widget`, passed through. On a field or a type: the deco Editor shows the site's own widget above the field's form. See [formats-and-widgets.md](./formats-and-widgets.md#site-widgets) |
+| Any other tag (`@pattern`, `@placeholder`, `@icon`, `@mode`…) | Passed through as a string. The generator gives it no meaning; whether Studio does is Studio's call |
 
 `deco check` validates content with Ajv against the generated schema, so the
 standard JSON Schema keywords above (`minimum`, `maxLength`, `pattern`,
