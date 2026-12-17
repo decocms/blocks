@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { assign, newVisitor, parseVisitor, serializeVisitor } from "@decocms/blocks/experiments";
+import { WIDGET_NAME_PATTERN, WIDGET_PATH_PREFIX } from "@decocms/blocks/protocol";
 import { NextRequest, NextResponse } from "next/server.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GONE_POINTER, POINTER, serveDrafts, snapshot, testCMS } from "../__tests__/fixtures.ts";
@@ -308,6 +309,62 @@ describe("draftProxy", () => {
     expect(res.headers.has("x-middleware-rewrite")).toBe(false);
     expect(forwarded(res, "x-deco-version")).toBe(null);
     expect(res.headers.has("x-robots-tag")).toBe(false);
+  });
+});
+
+describe("a site widget's page (/deco/widgets/<name>)", () => {
+  const WIDGET = `${WIDGET_PATH_PREFIX}hotspots`;
+  const cms = () =>
+    testCMS(snapshot({ previewHosts: ["shop.example.com"], experiments: { hero: 100 } }));
+
+  it("draftProxy passes it to the app: no rewrite, no decisions, no cookie; no-store and noindex", async () => {
+    for (const request of [
+      new NextRequest(`https://shop.example.com${WIDGET}`, {
+        headers: { "x-deco-version": POINTER, "x-deco-visitor": "forged" },
+      }),
+      withCookie(WIDGET),
+      draftLink(WIDGET),
+    ]) {
+      const res = await draftProxy(cms(), { assignments: () => true })(request);
+      expect(res.headers.has("x-middleware-rewrite"), request.url).toBe(false);
+      expect(res.headers.has("set-cookie"), request.url).toBe(false);
+      expect(res.headers.get("cache-control")).toBe("private, no-cache, no-store, must-revalidate");
+      expect(res.headers.get("x-robots-tag")).toBe("noindex");
+      for (const name of ["x-deco-version", "x-deco-visitor", "x-deco-assignments"]) {
+        expect(forwarded(res, name), name).toBe(null);
+      }
+    }
+  });
+
+  it("neither rewrite moves it, for a site with a proxy of its own", async () => {
+    const request = withCookie(WIDGET);
+    const draft = await decideDraft(cms(), request);
+    expect(draft.version?.version).toBe(POINTER);
+    expect(rewriteToDraftRoute(request, draft)).toBe(null);
+    const release = new NextRequest(`https://shop.example.com${WIDGET}`);
+    const none = await decideDraft(cms(), release);
+    expect(
+      await rewriteToAssignmentsRoute(cms(), release, none, decideVisitor(release, none)),
+    ).toBe(null);
+  });
+
+  it("only a valid name: any other path under /deco/widgets/ is the site's like any page", async () => {
+    for (const name of ["a", "image-pins", "a".repeat(64)]) {
+      expect(WIDGET_NAME_PATTERN.test(name), name).toBe(true);
+      const res = await draftProxy(testCMS())(withCookie(`${WIDGET_PATH_PREFIX}${name}`));
+      expect(res.headers.has("x-middleware-rewrite"), name).toBe(false);
+    }
+    for (const path of [
+      "/deco/widgets/",
+      "/deco/widgets/Hotspots",
+      "/deco/widgets/hotspots/extra",
+      `/deco/widgets/${"a".repeat(65)}`,
+    ]) {
+      const res = await draftProxy(testCMS())(withCookie(path));
+      expect(new URL(res.headers.get("x-middleware-rewrite")!).pathname, path).toBe(
+        `/_draft${path}`,
+      );
+    }
   });
 });
 
