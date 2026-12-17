@@ -548,3 +548,68 @@ describe("resolveDraftForRequest", () => {
     expect(called).toBe(false);
   });
 });
+
+describe("a draft is a Studio grant, confirmed for this site", () => {
+  it("never fetches a pointer that isn't a Studio grant", async () => {
+    let called = false;
+    const fetchImpl = (async () => {
+      called = true;
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+    for (const pointer of [
+      "127.0.0.1:8000/.decofile@x",
+      "studio.decocms.com/.well-known/openid-configuration@x",
+      "h.preview.decocms.com/api/o/decofile/m/b?token=t@x",
+      "studio.decocms.com/api/o/decofile/m/b@x",
+      "studio.decocms.com/api/o/decofile/../../health?token=t@x",
+      "studio.decocms.com/api/o/decofile/%2e%2e/ok?token=t@x",
+    ]) {
+      clearDraftCache();
+      expect(await resolveDraftDecofile({ pointer, env: ENV_ON, fetchImpl }), pointer).toBeNull();
+    }
+    expect(called).toBe(false);
+  });
+
+  it("a named site needs Studio to confirm it", async () => {
+    const urls: string[] = [];
+    const answer = (site?: string) =>
+      (async (url: string) => {
+        urls.push(String(url));
+        return jsonResponse(
+          { "site/x": 1 },
+          site === undefined ? undefined : { headers: { "x-deco-draft-site": site } },
+        );
+      }) as unknown as typeof fetch;
+    const pointer = `${P}@v1`;
+    for (const env of [{ ...ENV_ON, DECO_SITE_NAME: "acme" }, ENV_ON]) {
+      setDecoSiteHost(env === ENV_ON ? "acme" : null);
+      for (const site of [undefined, "other", ""]) {
+        clearDraftCache();
+        expect(
+          await resolveDraftDecofile({ pointer, env, fetchImpl: answer(site) }),
+          String(site),
+        ).toBeNull();
+      }
+      clearDraftCache();
+      expect(await resolveDraftDecofile({ pointer, env, fetchImpl: answer("acme") })).toEqual({
+        "site/x": 1,
+      });
+    }
+    setDecoSiteHost(null);
+    clearDraftCache();
+    expect(urls.every((u) => new URL(u).searchParams.get("site") === "acme")).toBe(true);
+  });
+
+  it("binds a local Studio's draft to a named site too", async () => {
+    const pointer = "localhost:4000/api/o/decofile/m/main?token=t@v1";
+    const env = { ...ENV_ON, DECO_SITE_NAME: "acme" };
+    const ok = (async () =>
+      jsonResponse({ a: 1 }, { headers: { "x-deco-draft-site": "acme" } })) as unknown as typeof fetch;
+    const bare = (async () => jsonResponse({ a: 1 })) as unknown as typeof fetch;
+    clearDraftCache();
+    expect(await resolveDraftDecofile({ pointer, env, fetchImpl: bare })).toBeNull();
+    clearDraftCache();
+    expect(await resolveDraftDecofile({ pointer, env, fetchImpl: ok })).toEqual({ a: 1 });
+    clearDraftCache();
+  });
+});
