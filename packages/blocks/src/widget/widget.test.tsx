@@ -313,6 +313,171 @@ describe("WidgetHost", () => {
   });
 });
 
+describe("WidgetHost: pickAsset", () => {
+  const PICKS = { capabilities: ["pick-asset"] };
+  const asset = (requestId: unknown, url: unknown) => ({
+    type: WIDGET_MESSAGE.asset,
+    requestId,
+    url,
+  });
+  /** The pick-asset messages posted so far, with their target origin. */
+  const picks = (posted: ReturnType<typeof mount>["posted"]) =>
+    posted.mock.calls.filter(([m]) => (m as { type: string }).type === WIDGET_MESSAGE.pickAsset);
+  /** The promise's value if it has settled, else "pending". */
+  const peek = async <T,>(promise: Promise<T>) => {
+    const open = Symbol("pending");
+    const result = await Promise.race([promise, Promise.resolve(open)]);
+    return result === open ? "pending" : result;
+  };
+  const pick = (accept: "image" | "video" | "file" = "image") => {
+    let promise: Promise<string | null> | undefined;
+    act(() => {
+      promise = latest?.pickAsset({ accept });
+    });
+    if (!promise) throw new Error("no widget rendered");
+    return promise;
+  };
+
+  it("round trip: posts pick-asset to the editor, resolves with the url the editor answers", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    page.posted.mockClear();
+    const image = pick("image");
+    const calls = picks(page.posted);
+    expect(calls).toHaveLength(1);
+    const [message, origin] = calls[0] as [{ requestId: string }, string];
+    expect(origin).toBe(EDITOR);
+    expect(message).toEqual({
+      type: WIDGET_MESSAGE.pickAsset,
+      requestId: expect.any(String),
+      accept: "image",
+    });
+    expect(message.requestId.length).toBeGreaterThan(0);
+    expect(message.requestId.length).toBeLessThanOrEqual(64);
+    expect(await peek(image)).toBe("pending");
+
+    page.send(asset(message.requestId, "https://assets.example/a.png"));
+    expect(await image).toBe("https://assets.example/a.png");
+
+    // Each request gets its own id; a null answer (cancelled) resolves null.
+    const video = pick("video");
+    const [[second]] = picks(page.posted).slice(1) as [[{ requestId: string; accept: string }]];
+    expect(second.requestId).not.toBe(message.requestId);
+    expect(second.accept).toBe("video");
+    page.send(asset(second.requestId, null));
+    expect(await video).toBeNull();
+    // A second answer to a settled request changes nothing.
+    page.send(asset(second.requestId, "https://assets.example/late.mp4"));
+  });
+
+  it("ignores an answer from another window or another origin, even a trusted one", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const image = pick();
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    const stranger = document.createElement("iframe");
+    document.body.appendChild(stranger);
+    try {
+      page.send(asset(requestId, "https://evil.example/1.png"), EDITOR, stranger.contentWindow);
+      page.send(asset(requestId, "https://evil.example/2.png"), EDITOR, window);
+      page.send(asset(requestId, "https://evil.example/3.png"), EDITOR, null);
+      page.send(asset(requestId, "https://evil.example/4.png"), STUDIO);
+      page.send(asset(requestId, "https://evil.example/5.png"), "https://evil.example");
+    } finally {
+      stranger.remove();
+    }
+    expect(await peek(image)).toBe("pending");
+    page.send(asset(requestId, "https://assets.example/ok.png"));
+    expect(await image).toBe("https://assets.example/ok.png");
+  });
+
+  it("ignores an unknown requestId and an answer of another shape", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const image = pick();
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    for (const data of [
+      asset("not-asked", "https://assets.example/x.png"),
+      asset(requestId, 42),
+      asset(requestId, undefined),
+      asset(requestId, { url: "https://assets.example/x.png" }),
+      asset(1, "https://assets.example/x.png"),
+      { requestId, url: "https://assets.example/x.png" },
+      { ...asset(requestId, "https://assets.example/x.png"), type: WIDGET_MESSAGE.init },
+    ]) {
+      page.send(data);
+    }
+    expect(await peek(image)).toBe("pending");
+    page.send(asset(requestId, ""));
+    expect(await image).toBe("");
+  });
+
+  it.each([
+    ["no capabilities", {}],
+    ["another capability", { capabilities: ["something-else"] }],
+    ["a malformed list", { capabilities: "pick-asset" }],
+  ])("without the capability (%s): resolves null at once and posts nothing", async (_, extra) => {
+    const page = mount({});
+    page.send(init([{ x: 1, y: 1 }], extra));
+    expect(page.container.textContent).toBe('[{"x":1,"y":1}]'); // the init itself still counts
+    expect(await pick()).toBeNull();
+    expect(picks(page.posted)).toEqual([]);
+  });
+
+  it("read-only: resolves null at once and posts nothing", async () => {
+    const page = mount({});
+    page.send(init([], { ...PICKS, readOnly: true }));
+    expect(await pick()).toBeNull();
+    expect(picks(page.posted)).toEqual([]);
+  });
+
+  it("an accept outside image, video and file resolves null and posts nothing", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    expect(await pick("audio" as "image")).toBeNull();
+    expect(picks(page.posted)).toEqual([]);
+  });
+
+  it("a later init keeps an open request while it still offers the capability", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const image = pick();
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    page.send(init([{ x: 5, y: 5 }], PICKS));
+    expect(await peek(image)).toBe("pending");
+    page.send(asset(requestId, "https://assets.example/a.png"));
+    expect(await image).toBe("https://assets.example/a.png");
+  });
+
+  it.each([
+    ["drops the capability", {}],
+    ["turns read-only", { ...PICKS, readOnly: true }],
+  ])("an init that %s resolves the open requests with null", async (_, extra) => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const image = pick();
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    page.send(init([], extra));
+    expect(await image).toBeNull();
+    page.send(asset(requestId, "https://assets.example/late.png"));
+    expect(await pick()).toBeNull();
+    expect(picks(page.posted)).toHaveLength(1);
+  });
+
+  it("unmounting resolves the open requests with null; a stale pickAsset then posts nothing", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const image = pick();
+    const stale = latest?.pickAsset;
+    cleanup?.();
+    cleanup = undefined;
+    expect(await image).toBeNull();
+    page.posted.mockClear();
+    expect(await stale?.({ accept: "image" })).toBeNull();
+    expect(page.posted).not.toHaveBeenCalled();
+  });
+});
+
 describe("the protocol's name rule", () => {
   it("accepts lower-case names with digits and dashes, 1 to 64 characters", () => {
     for (const ok of ["hotspots", "a", "0", "image-pins", "a".repeat(64)]) {
@@ -360,7 +525,13 @@ describe("the ./widget subpath", () => {
       change: "deco:widget:change",
       resize: "deco:widget:resize",
       error: "deco:widget:error",
+      pickAsset: "deco:widget:pick-asset",
+      asset: "deco:widget:asset",
     });
     expect(Object.isFrozen(protocol.WIDGET_MESSAGE)).toBe(true);
+    expect(protocol.WIDGET_CAPABILITY).toEqual({ pickAsset: "pick-asset" });
+    expect(Object.isFrozen(protocol.WIDGET_CAPABILITY)).toBe(true);
+    expect(protocol.WIDGET_ASSET_KINDS).toEqual(["image", "video", "file"]);
+    expect(Object.isFrozen(protocol.WIDGET_ASSET_KINDS)).toBe(true);
   });
 });

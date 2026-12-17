@@ -85,13 +85,18 @@ export * from "./storage.ts";
 export * from "./types.ts";
 export {
   type EditorToWidgetMessage,
+  WIDGET_ASSET_KINDS,
+  WIDGET_CAPABILITY,
   WIDGET_MESSAGE,
   WIDGET_NAME_PATTERN,
   WIDGET_PATH_PREFIX,
   WIDGET_PROTOCOL_VERSION,
+  type WidgetAssetKind,
+  type WidgetAssetMessage,
   type WidgetChangeMessage,
   type WidgetErrorMessage,
   type WidgetInitMessage,
+  type WidgetPickAssetMessage,
   type WidgetReadyMessage,
   type WidgetResizeMessage,
   type WidgetToEditorMessage,

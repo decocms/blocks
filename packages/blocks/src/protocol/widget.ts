@@ -1,8 +1,9 @@
 /**
  * Site widgets: a field's own editor, written by the site and shown by the
- * deco Editor in an iframe on the site's origin, above the field's default
- * form. Browser-safe, no dependencies; types plus a few constants, shared by
- * the site's side (`WidgetHost` in `@decocms/blocks/widget`) and the editor,
+ * deco Editor in an iframe on the site's origin, in place of the field's
+ * default form (which shows only when the widget fails to load).
+ * Browser-safe, no dependencies; types plus a few constants, shared by the
+ * site's side (`WidgetHost` in `@decocms/blocks/widget`) and the editor,
  * which keeps its own copy of the same values.
  *
  * 1. A type or a field says `@widget <name>` in its JSDoc; `deco schema` puts
@@ -19,6 +20,12 @@
  *    the widget. The widget posts `change` with the field's whole new value,
  *    `resize` with its content's height in CSS px, and `error` when it can't
  *    serve (an unknown name).
+ * 4. An editor that lists `pick-asset` in `init`'s `capabilities` answers a
+ *    widget's `pick-asset` with one `asset` of the same `requestId`: the URL
+ *    the user chose in the editor's own asset picker (upload included), or
+ *    `null`. The widget never uploads and never sees a credential. Without
+ *    the capability the widget sends no `pick-asset` (an older editor would
+ *    never answer).
  *
  * Trust, on both sides: exact origins, and the window the message came from.
  * The widget accepts a message only from `window.parent` at exactly one of
@@ -50,7 +57,23 @@ export const WIDGET_MESSAGE = Object.freeze({
   resize: "deco:widget:resize",
   /** widget → editor */
   error: "deco:widget:error",
+  /** widget → editor, only when the latest `init` listed `pick-asset` */
+  pickAsset: "deco:widget:pick-asset",
+  /** editor → widget, the answer to one `pick-asset` */
+  asset: "deco:widget:asset",
 } as const);
+
+/** What an editor can do for a widget, listed in `init`'s `capabilities`. */
+export const WIDGET_CAPABILITY = Object.freeze({
+  /** The editor answers `pick-asset` with `asset`. */
+  pickAsset: "pick-asset",
+} as const);
+
+/** The kinds of asset a widget can ask the editor to pick, `pick-asset`'s `accept`. */
+export const WIDGET_ASSET_KINDS = Object.freeze(["image", "video", "file"] as const);
+
+/** One of {@link WIDGET_ASSET_KINDS}. */
+export type WidgetAssetKind = (typeof WIDGET_ASSET_KINDS)[number];
 
 /** Widget → editor: the widget is listening; answer with `init`. */
 export interface WidgetReadyMessage {
@@ -79,6 +102,11 @@ export interface WidgetInitMessage {
   locale: string;
   /** The editor won't save changes: the widget should show the value without editing it. */
   readOnly: boolean;
+  /**
+   * What the editor can do for the widget ({@link WIDGET_CAPABILITY}); absent
+   * from an older editor, which can do none of it.
+   */
+  capabilities?: string[];
 }
 
 /** Widget → editor: the field's whole new value. */
@@ -99,12 +127,38 @@ export interface WidgetErrorMessage {
   message: string;
 }
 
+/**
+ * Widget → editor: open the editor's asset picker. Sent only when the latest
+ * `init` listed `pick-asset`; the editor answers with one `asset` of the same
+ * `requestId`, `url: null` when it opens no picker (one is already open, the
+ * field is read-only, no user gesture).
+ */
+export interface WidgetPickAssetMessage {
+  type: "deco:widget:pick-asset";
+  /** Chosen by the widget, 1 to 64 characters, unique among its open requests. */
+  requestId: string;
+  accept: WidgetAssetKind;
+}
+
+/** Editor → widget: the answer to a `pick-asset`. */
+export interface WidgetAssetMessage {
+  type: "deco:widget:asset";
+  /** The `pick-asset`'s `requestId`. */
+  requestId: string;
+  /**
+   * The chosen asset's URL, as the editor's own image or file field would
+   * store it, or `null`: cancelled, refused, read-only, or a picker already open.
+   */
+  url: string | null;
+}
+
 /** What a widget posts to the editor. */
 export type WidgetToEditorMessage =
   | WidgetReadyMessage
   | WidgetChangeMessage
   | WidgetResizeMessage
-  | WidgetErrorMessage;
+  | WidgetErrorMessage
+  | WidgetPickAssetMessage;
 
 /** What the editor posts to a widget. */
-export type EditorToWidgetMessage = WidgetInitMessage;
+export type EditorToWidgetMessage = WidgetInitMessage | WidgetAssetMessage;

@@ -5,6 +5,7 @@
  * the browser, inside `WidgetHost`.
  */
 import type { ReactNode } from "react";
+import type { WidgetAssetKind } from "../protocol/widget.ts";
 
 /** What `WidgetHost` passes a widget's component. */
 export interface WidgetProps<T> {
@@ -22,6 +23,16 @@ export interface WidgetProps<T> {
   locale: string;
   /** The editor won't save changes: show the value without editing it. */
   readOnly: boolean;
+  /**
+   * Opens the editor's own asset picker (its library, upload and drop),
+   * filtered by `accept`, and resolves to the chosen asset's URL as the
+   * editor's image or file field would store it. Resolves `null` when the
+   * user cancels or the editor refuses, and at once when the field is
+   * read-only or the editor can't pick assets (an older one). Call it from a
+   * click: the editor may refuse a request without a user gesture. The widget
+   * never uploads; to keep the URL, put it in the value with `onChange`.
+   */
+  pickAsset(options: { accept: WidgetAssetKind }): Promise<string | null>;
 }
 
 /** A site widget, made with {@link defineWidget}. */
