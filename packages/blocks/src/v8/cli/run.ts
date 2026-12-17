@@ -9,7 +9,6 @@ import path from "node:path";
 import { readSchemaFile, reportCheck } from "./check/index.ts";
 import { content, readSavedBlocks, savedBlocksFromMap, writeContent } from "./content.ts";
 import { consoleReporter, type Reporter, withColor } from "./log.ts";
-import { redirectsSync } from "./redirects.ts";
 import {
   diff,
   drafts,
@@ -23,9 +22,9 @@ import {
   remoteBlocks,
   schemaPush,
 } from "./remote/commands.ts";
-import { type CommandRunner, type Env, runCommand as runExternal } from "./remote/env.ts";
+import type { CommandRunner, Env } from "./remote/env.ts";
 import type { Fetch } from "./remote/http.ts";
-import { checkDraftName, findSite, requireDraftName, resolveSite } from "./remote/local.ts";
+import { checkDraftName, findSite, requireDraftName } from "./remote/local.ts";
 import { CliError, decoPaths, EXIT, findDecoRoot, packageVersion, usageError } from "./root.ts";
 import { reportSchema, schema, writeSchema } from "./schema/index.ts";
 import { installSkills } from "./skills.ts";
@@ -77,18 +76,6 @@ const COMMANDS: Record<string, CommandSpec> = {
     flags: { ...DRAFT, watch: "boolean", check: "boolean" },
     positionals: 1,
   },
-  redirects: {
-    usage:
-      "deco redirects sync [--write] [--site=<site>] [--env=<name>] [--namespace-id=<id>] [--retain=<n>]",
-    flags: {
-      write: "boolean",
-      site: "string",
-      env: "string",
-      "namespace-id": "string",
-      retain: "string",
-    },
-    positionals: 1,
-  },
   skills: {
     usage: "deco skills install [--dir=<path>]",
     flags: { dir: "string" },
@@ -122,11 +109,6 @@ Commands:
             (--check: write nothing, fail when the file is out of date; for CI)
             schema push: upload it to the deco Editor so it can draw forms (CI, on deploys;
             --draft=<name>: only that draft's, for a pull request's new sections)
-  redirects redirects sync: write the published Redirects block to the KV the TanStack
-            worker reads (--namespace-id, CF_KV_NAMESPACE_ID, else DECO_KV of
-            wrangler.jsonc/json/toml, --env=<name> for an environment's); prints the plan,
-            writes only with --write. Account: CLOUDFLARE_ACCOUNT_ID, account_id, else
-            wrangler whoami; auth: CLOUDFLARE_API_TOKEN, else the wrangler login session
   skills    skills install: copy the agent skills of this @decocms/blocks into the site,
             one folder per skill in .claude/skills (or --dir, relative to the folder that
             contains .deco/); replaces those folders, leaves other skills alone; offline
@@ -495,34 +477,6 @@ async function runCommand(
       external.close();
       await running;
       return { exitCode: EXIT.ok, result: {} };
-    }
-    case "redirects": {
-      if (positionals[0] !== "sync") {
-        throw usageError(
-          positionals.length === 0
-            ? `deco redirects needs a subcommand\n${COMMANDS.redirects!.usage}`
-            : `unexpected argument "${positionals[0]}"\n${COMMANDS.redirects!.usage}`,
-        );
-      }
-      const paths = decoPaths(remoteRoot(base));
-      const site = stringFlag(flags, "site") ?? resolveSite(paths, options.env).site;
-      const retainFlag = stringFlag(flags, "retain");
-      const retain = retainFlag === null ? undefined : Number(retainFlag);
-      if (retain !== undefined && !(Number.isInteger(retain) && retain > 0)) {
-        throw usageError(`--retain takes a whole number above 0, not "${retainFlag}"`);
-      }
-      const result = await redirectsSync({
-        root: paths.root,
-        site,
-        env: options.env,
-        write: flags.write === true,
-        envName: stringFlag(flags, "env") ?? undefined,
-        namespaceId: stringFlag(flags, "namespace-id") ?? undefined,
-        retain,
-        run: options.runCommand ?? runExternal,
-        reporter,
-      });
-      return { exitCode: EXIT.ok, result };
     }
     case "skills": {
       if (positionals[0] !== "install") {

@@ -11,11 +11,7 @@
 		"url": "https://github.com/decocms/blocks.git",
 		"directory": "packages/tanstack"
 	},
-	"bin": {
-		"deco-redirects-kv": "./bin/deco-redirects-kv.js"
-	},
 	"files": [
-		"bin",
 		"dist",
 		"src",
 		"!src/**/*.test.ts",

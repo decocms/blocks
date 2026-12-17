@@ -54,15 +54,6 @@
         "src/v8/analytics/shared/*.ts"
       ]
     },
-    "packages/tanstack": {
-      "project": [
-        "src/**/*.{ts,tsx}",
-        "bin/*.js"
-      ],
-      "entry": [
-        "src/redirectsKv/cli.ts"
-      ]
-    },
     "packages/compat-v7": {
       "project": [
         "src/**/*.{ts,tsx}"
