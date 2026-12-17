@@ -293,12 +293,13 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     pointer: string | null,
     releaseCheck: string | undefined,
     env: unknown,
+    ctx?: ExecutionContextLike,
   ): Promise<Match<Route> | null> {
     const client = pointer ? cms.client({ version: pointer, releaseCheck }) : cms.client();
     const [routes] = await client.routes();
     const match = matchRoute(url, { routes: routes ?? [] });
     if (match.kind === "match") client.prefetch(match.entry.name);
-    const fromKv = await kvRedirects.find(url, client, env);
+    const fromKv = await kvRedirects.find(url, client, env, ctx);
     if (fromKv.kind === "kv") {
       if (kvRedirects.active) keepRedirectsOutOfWalk(cms);
       return fromKv.match;
@@ -408,9 +409,10 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     pointer: string | null,
     releaseCheck: string | undefined,
     env: unknown,
+    ctx: ExecutionContextLike,
   ): Promise<Response | null> {
     try {
-      const match = await redirectFor(url, pointer, releaseCheck, env);
+      const match = await redirectFor(url, pointer, releaseCheck, env, ctx);
       if (match?.kind !== "redirect") return null;
       return new Response(null, { status: match.status, headers: { Location: match.location } });
     } catch {
@@ -521,7 +523,7 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
       !isServerFnPath(url.pathname) &&
       !BYPASS_PATHS.some((p) => url.pathname.startsWith(p))
     ) {
-      const redirect = await findRedirect(url, draft, decision.releaseCheck, env);
+      const redirect = await findRedirect(url, draft, decision.releaseCheck, env, ctx);
       if (redirect) return { response: redirect, redirect: true };
     }
 

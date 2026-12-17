@@ -21,6 +21,15 @@
  * request and never falls back to the block: on a cold isolate that would
  * mean fetching and parsing the whole list because of one slow read.
  *
+ * Two caches sit in front of KV. The first is per isolate: the loaded
+ * index, and each exact lookup for 60 s. The second is per data center: the
+ * Workers Cache API (`caches.default`) holds every KV read (the index, and
+ * each rule key, a miss included) for `edgeCacheTtlSeconds` (default 60), under
+ * a synthetic URL of the KV key. Index keys carry the version and rule keys
+ * the set (a content hash), so an entry never goes stale; the short TTL only
+ * bounds how long a not-yet-synced version answers "missing". So a cold
+ * isolate in a warm data center reads no KV at all.
+ *
  * Isolate state holds values only, never a promise another request awaits
  * (Workers cancel I/O across requests).
  */
@@ -51,6 +60,36 @@ export interface RedirectsKvOptions {
    * (default); `"none"` serves no CMS redirect.
    */
   whenMissing?: "block" | "none";
+  /**
+   * Seconds the data center's cache (`caches.default`) keeps a KV read, a
+   * miss included. Default 60; `0` turns that layer off.
+   */
+  edgeCacheTtlSeconds?: number;
+  /** The cache to use instead of `caches.default` (tests); `null`: none. */
+  edgeCache?: EdgeCache | null;
+}
+
+/** The part of the Workers Cache API this uses. */
+export interface EdgeCache {
+  match(request: Request): Promise<Response | undefined>;
+  put(request: Request, response: Response): Promise<void>;
+}
+
+/** `waitUntil` of the request, so a cache write doesn't hold the response. */
+export interface WaitUntil {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+/** The synthetic URL a KV key is cached under (never fetched). */
+export function edgeCacheUrl(key: string): string {
+  return `https://redirects-kv.decocms.invalid/v1/${encodeURIComponent(key)}`;
+}
+/** Header marking a cached KV miss (the key isn't in KV). */
+const MISS_HEADER = "x-decocms-kv-miss";
+
+function defaultEdgeCache(): EdgeCache | null {
+  const caches = (globalThis as { caches?: { default?: EdgeCache } }).caches;
+  return caches?.default ?? null;
 }
 
 /** `fallback`: read the block. Otherwise the KV's answer (`null`: no redirect). */
@@ -134,7 +173,7 @@ export function keepRedirectsOutOfWalk(cms: CMS): void {
 }
 
 export interface KvRedirects {
-  find(url: URL, client: Client, env: unknown): Promise<KvRedirectResult>;
+  find(url: URL, client: Client, env: unknown, ctx?: WaitUntil): Promise<KvRedirectResult>;
   /** Whether any version was answered from KV in this isolate. */
   readonly active: boolean;
 }
@@ -150,6 +189,41 @@ export function createKvRedirects(
   const entries = new Map<string, { value: ReturnType<typeof parseStored>; at: number }>();
   const warned = new Set<string>();
   let active = false;
+  const ttl = options.edgeCacheTtlSeconds ?? 60;
+  const edge =
+    ttl > 0 ? (options.edgeCache === undefined ? defaultEdgeCache() : options.edgeCache) : null;
+
+  /**
+   * One KV read through the data center's cache: the cached value (or miss)
+   * when there is one, else KV, then stored. `undefined`: the KV read failed.
+   */
+  async function read(
+    kv: RedirectsKV,
+    key: string,
+    kvOptions: { cacheTtl?: number } | undefined,
+    ctx: WaitUntil | undefined,
+  ): Promise<string | null | undefined> {
+    const request = edge ? new Request(edgeCacheUrl(key)) : null;
+    if (edge && request) {
+      const cached = await withTimeout(() => edge.match(request), KV_REDIRECT_TIMEOUT_MS);
+      if (cached) {
+        if (cached.headers.get(MISS_HEADER) === "1") return null;
+        const text = await withTimeout(() => cached.text(), KV_REDIRECT_TIMEOUT_MS);
+        if (text !== undefined) return text;
+      }
+    }
+    const raw = await withTimeout(
+      () => (kvOptions ? kv.get(key, kvOptions) : kv.get(key)),
+      KV_REDIRECT_TIMEOUT_MS,
+    );
+    if (raw === undefined || !edge || !request) return raw;
+    const headers = new Headers({ "cache-control": `public, max-age=${ttl}` });
+    if (raw === null) headers.set(MISS_HEADER, "1");
+    const stored = edge.put(request, new Response(raw ?? "", { headers })).catch(() => {});
+    if (ctx) ctx.waitUntil(stored);
+    else await withTimeout(() => stored, KV_REDIRECT_TIMEOUT_MS);
+    return raw;
+  }
 
   const warnOnce = (key: string, message: string) => {
     if (warned.has(key)) return;
@@ -162,15 +236,13 @@ export function createKvRedirects(
   async function indexFor(
     kv: RedirectsKV,
     version: string,
+    ctx: WaitUntil | undefined,
   ): Promise<LoadedIndex | null | undefined> {
     const held = indexes.get(version);
     if (held) return held;
     const since = missing.get(version);
     if (since !== undefined && Date.now() - since < MISSING_RETRY_MS) return null;
-    const raw = await withTimeout(
-      () => kv.get(redirectIndexKey(redirectsIndexId(version))),
-      KV_REDIRECT_TIMEOUT_MS,
-    );
+    const raw = await read(kv, redirectIndexKey(redirectsIndexId(version)), undefined, ctx);
     if (raw === undefined) return undefined;
     const parsed = parseIndex(raw);
     if (parsed === null) {
@@ -184,14 +256,11 @@ export function createKvRedirects(
     return loaded;
   }
 
-  async function exact(kv: RedirectsKV, set: string, path: string) {
+  async function exact(kv: RedirectsKV, set: string, path: string, ctx: WaitUntil | undefined) {
     const key = redirectSetKey(set, path);
     const held = entries.get(key);
     if (held && Date.now() - held.at < ENTRY_MEMO_MS) return held.value;
-    const raw = await withTimeout(
-      () => kv.get(key, { cacheTtl: ENTRY_CACHE_TTL_S }),
-      KV_REDIRECT_TIMEOUT_MS,
-    );
+    const raw = await read(kv, key, { cacheTtl: ENTRY_CACHE_TTL_S }, ctx);
     if (raw === undefined) return undefined;
     const value = parseStored(raw);
     entries.delete(key);
@@ -204,7 +273,7 @@ export function createKvRedirects(
     get active() {
       return active;
     },
-    async find(url, client, env) {
+    async find(url, client, env, ctx) {
       const version = await versionOf(client);
       // Local content or a draft: the block is the only place its rules are.
       if (!version) return { kind: "fallback" };
@@ -215,7 +284,7 @@ export function createKvRedirects(
         warnOnce("binding", `no ${binding} binding; reading the Redirects block instead`);
         return missingResult();
       }
-      const index = await indexFor(kv, version);
+      const index = await indexFor(kv, version, ctx);
       if (index === undefined) return { kind: "kv", match: null };
       if (index === null) {
         warnOnce(
@@ -232,7 +301,7 @@ export function createKvRedirects(
       /** The rule under `key`, when the index has its hash: a redirect, `null`, or `undefined` (the read failed). */
       const byKey = async (key: string): Promise<Match<Route> | null | undefined> => {
         if (!hasHash(index.sortedHashes, redirectPathHash(key))) return null;
-        const rule = await exact(kv, index.set, key);
+        const rule = await exact(kv, index.set, key, ctx);
         if (rule === undefined) return undefined;
         if (rule === null) return null;
         const hit = matchRoute(url, { ...empty, redirects: [asRedirect(rule)] });

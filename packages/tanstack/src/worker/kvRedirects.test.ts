@@ -10,7 +10,7 @@ import {
   redirectSetKey,
   redirectsIndexId,
 } from "../redirectsKv/format.ts";
-import { createKvRedirects } from "./kvRedirects.ts";
+import { createKvRedirects, type EdgeCache, edgeCacheUrl } from "./kvRedirects.ts";
 
 const VERSION = "abc123";
 
@@ -165,6 +165,91 @@ describe("KV redirects", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+/** A data center's cache: `caches.default` keyed by URL. */
+function fakeEdge() {
+  const store = new Map<string, Response>();
+  const cache: EdgeCache = {
+    match: vi.fn(async (request: Request) => store.get(request.url)?.clone()),
+    put: vi.fn(async (request: Request, response: Response) => {
+      store.set(request.url, response);
+    }),
+  };
+  return { cache, store };
+}
+
+describe("KV redirects behind the data center's cache", () => {
+  it("serve a cold isolate from the cache without reading KV", async () => {
+    const { kv, reads } = await kvFor(RULES);
+    const { cache, store } = fakeEdge();
+    const { client } = fakeClient(VERSION);
+    const first = createKvRedirects({ edgeCache: cache });
+    const hit = await first.find(new URL("https://x.test/old"), client, { DECO_KV: kv });
+    expect(hit).toMatchObject({ kind: "kv", match: { location: "/new" } });
+    expect(reads.length).toBe(2);
+    expect(store.has(edgeCacheUrl(redirectIndexKey(redirectsIndexId(VERSION))))).toBe(true);
+    expect(
+      store
+        .get(edgeCacheUrl(redirectIndexKey(redirectsIndexId(VERSION))))
+        ?.headers.get("cache-control"),
+    ).toBe("public, max-age=60");
+
+    const cold = createKvRedirects({ edgeCache: cache });
+    const again = await cold.find(new URL("https://x.test/old"), client, { DECO_KV: kv });
+    expect(again).toEqual(hit);
+    expect(reads.length).toBe(2);
+  });
+
+  it("cache a miss, so the next isolate doesn't read KV for it", async () => {
+    const { kv, reads } = await kvFor(RULES);
+    const { cache } = fakeEdge();
+    const { client } = fakeClient("not-synced");
+    const warn = () => {};
+    await createKvRedirects({ edgeCache: cache }, { warn }).find(
+      new URL("https://x.test/old"),
+      client,
+      { DECO_KV: kv },
+    );
+    expect(reads.length).toBe(1);
+    const second = await createKvRedirects({ edgeCache: cache }, { warn }).find(
+      new URL("https://x.test/old"),
+      client,
+      { DECO_KV: kv },
+    );
+    expect(second).toEqual({ kind: "fallback" });
+    expect(reads.length).toBe(1);
+  });
+
+  it("write the cache through waitUntil when it has one, and keep the TTL configurable", async () => {
+    const { kv } = await kvFor(RULES);
+    const { cache, store } = fakeEdge();
+    const { client } = fakeClient(VERSION);
+    const waited: Promise<unknown>[] = [];
+    await createKvRedirects({ edgeCache: cache, edgeCacheTtlSeconds: 5 }).find(
+      new URL("https://x.test/legacy"),
+      client,
+      { DECO_KV: kv },
+      { waitUntil: (p) => waited.push(p) },
+    );
+    await Promise.all(waited);
+    expect(waited.length).toBe(2);
+    for (const response of store.values())
+      expect(response.headers.get("cache-control")).toBe("public, max-age=5");
+  });
+
+  it("skip the cache when the TTL is 0", async () => {
+    const { kv } = await kvFor(RULES);
+    const { cache } = fakeEdge();
+    const { client } = fakeClient(VERSION);
+    await createKvRedirects({ edgeCache: cache, edgeCacheTtlSeconds: 0 }).find(
+      new URL("https://x.test/old"),
+      client,
+      { DECO_KV: kv },
+    );
+    expect(cache.match).not.toHaveBeenCalled();
+    expect(cache.put).not.toHaveBeenCalled();
   });
 });
 
