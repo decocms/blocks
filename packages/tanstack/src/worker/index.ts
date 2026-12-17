@@ -183,8 +183,9 @@ export interface DecoWorkerOptions<Env = unknown> {
   ) => Response | null | undefined | Promise<Response | null | undefined>;
   /**
    * Where the CMS redirects come from: always KV (`DECO_KV`), keyed by the
-   * published `Redirects` block's version, written by the redirects sync (see
-   * `@decocms/tanstack/redirects-kv`). The worker then never loads the block.
+   * published `Redirects` block's version, written by the redirects sync.
+   * With the binding present the
+   * block is kept out of every page's prefetch, so a synced site never loads it.
    * `whenMissing` covers a version not synced yet (or no binding): `"block"`
    * (default) reads the block as before, warning once per isolate; `"none"`
    * serves no CMS redirect.
@@ -275,18 +276,18 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     ...(options.preload?.fonts ?? []).map((href) => `<${href}>; rel=preload; as=font; crossorigin`),
   ];
 
-  // The redirects block, read through the client (its body is held by hash
-  // once fetched). The page the URL routes to is prefetched first, so its
-  // subtree goes out in the same wave as the redirects block (the app's
-  // later reads find the bodies by hash) and this client pins the index the
-  // page's client pins.
+  // CMS redirects come from KV (./kvRedirects.ts). The page the URL routes to
+  // is prefetched first, so this client pins the index the page's client
+  // pins and the app's later reads find the bodies by hash.
   const kvRedirects = createKvRedirects(options.redirectsKv);
 
   /**
    * The CMS redirect for a URL: from KV (see ./kvRedirects.ts), or from the
-   * redirects block when KV doesn't have this version. The page the URL
-   * routes to is prefetched first; once KV answers, the redirects block
-   * leaves the page's wave (`keepRedirectsOutOfWalk`), so it is never fetched.
+   * redirects block when KV doesn't have this version. With the KV binding
+   * in `env`, the redirects block leaves every page's wave
+   * (`keepRedirectsOutOfWalk`) before the first client exists, so a cold
+   * isolate never fetches it with the page; when KV lacks the version,
+   * `client.redirects()` still reads it on demand.
    */
   async function redirectFor(
     url: URL,
@@ -295,15 +296,13 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     env: unknown,
     ctx?: ExecutionContextLike,
   ): Promise<Match<Route> | null> {
+    if (kvRedirects.bound(env)) keepRedirectsOutOfWalk(cms);
     const client = pointer ? cms.client({ version: pointer, releaseCheck }) : cms.client();
     const [routes] = await client.routes();
     const match = matchRoute(url, { routes: routes ?? [] });
     if (match.kind === "match") client.prefetch(match.entry.name);
     const fromKv = await kvRedirects.find(url, client, env, ctx);
-    if (fromKv.kind === "kv") {
-      if (kvRedirects.active) keepRedirectsOutOfWalk(cms);
-      return fromKv.match;
-    }
+    if (fromKv.kind === "kv") return fromKv.match;
     const [list] = await client.redirects();
     const redirects: Redirect[] = list ?? [];
     if (!redirects.length) return null;

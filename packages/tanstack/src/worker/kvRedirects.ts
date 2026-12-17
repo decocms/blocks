@@ -174,6 +174,8 @@ export function keepRedirectsOutOfWalk(cms: CMS): void {
 
 export interface KvRedirects {
   find(url: URL, client: Client, env: unknown, ctx?: WaitUntil): Promise<KvRedirectResult>;
+  /** Whether `env` has the KV binding (then the block stays out of every page's wave). */
+  bound(env: unknown): boolean;
   /** Whether any version was answered from KV in this isolate. */
   readonly active: boolean;
 }
@@ -269,7 +271,15 @@ export function createKvRedirects(
     return value;
   }
 
+  const kvOf = (env: unknown): RedirectsKV | undefined => {
+    const kv = (env as Record<string, unknown> | null | undefined)?.[binding] as
+      | RedirectsKV
+      | undefined;
+    return kv && typeof kv.get === "function" ? kv : undefined;
+  };
+
   return {
+    bound: (env) => kvOf(env) !== undefined,
     get active() {
       return active;
     },
@@ -277,10 +287,8 @@ export function createKvRedirects(
       const version = await versionOf(client);
       // Local content or a draft: the block is the only place its rules are.
       if (!version) return { kind: "fallback" };
-      const kv = (env as Record<string, unknown> | null | undefined)?.[binding] as
-        | RedirectsKV
-        | undefined;
-      if (!kv || typeof kv.get !== "function") {
+      const kv = kvOf(env);
+      if (!kv) {
         warnOnce("binding", `no ${binding} binding; reading the Redirects block instead`);
         return missingResult();
       }
