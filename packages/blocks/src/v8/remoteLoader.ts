@@ -98,6 +98,9 @@ interface LatestRead {
 class RemoteLoader implements Loader, HostedSource {
   readonly [HOSTED] = true as const;
   readonly #site: string;
+  get site(): string {
+    return this.#site;
+  }
   readonly interval: number | undefined;
   readonly blocks: BlockStore;
   /** The index this process holds; `undefined` until the first load succeeds. */

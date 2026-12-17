@@ -617,6 +617,23 @@ describe("draft previews", () => {
     expect(await titleOf(cms.forDraft(upper))).toBe("Draft");
   });
 
+  it("DP-6b: with createCMS({ site }), another site's draft fails before anything is fetched", async () => {
+    const api = await deliveryApi();
+    const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
+    expect(await failed(cmsOf({ site: "other" }).forDraft(pointer))).toEqual(FAILED);
+    expect(api.requests.map((r) => r.url).filter((url) => url.includes("/drafts/"))).toEqual([]);
+  });
+
+  it("DP-6c: content from remoteLoader binds drafts to the loader's site", async () => {
+    const api = await deliveryApi();
+    const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
+    const viaLoader = cmsOf({ content: remote() });
+    expect(await titleOf(viaLoader.forDraft(pointer))).toBe("Draft");
+    resetForTests();
+    const otherLoader = cmsOf({ content: remoteLoader(undefined, { site: "other" }) as Loader });
+    expect(await failed(otherLoader.forDraft(pointer))).toEqual(FAILED);
+  });
+
   it("DP-6: createCMS({ preview: { draftHosts } }) replaces the default list; no environment variable does; content can't widen it", async () => {
     const api = await deliveryApi();
     const pointer = api.draft({ set: { SummerSEO: seoEntry("Draft") } });
@@ -659,8 +676,7 @@ describe("draft previews", () => {
       "studio.localhost",
       "127.0.0.1:4000",
       "local.studio.decocms.com:4000",
-      "studio.decocms.com",
-      "pr-12.pr.studio.decocms.com",
+      "delivery.decocms.com",
     ]) {
       expect((await cms.forDraft(`${host}${folder}@v1`).revision()).endsWith("~v1")).toBe(true);
     }
@@ -669,9 +685,14 @@ describe("draft previews", () => {
       `http://studio.localhost${folder}`,
       `http://127.0.0.1:4000${folder}`,
       `https://local.studio.decocms.com:4000${folder}`,
-      `https://studio.decocms.com${folder}`,
-      `https://pr-12.pr.studio.decocms.com${folder}`,
+      `https://delivery.decocms.com${folder}`,
     ]);
+    // Only delivery.decocms.com among deco's public hosts.
+    urls.length = 0;
+    for (const host of ["studio.decocms.com", "x.preview.decocms.com"]) {
+      expect(await failed(cms.forDraft(`${host}${folder}@v1`))).toEqual(FAILED);
+    }
+    expect(urls).toEqual([]);
 
     // The defaults are v7's, which never listed the IPv6 loopback.
     urls.length = 0;

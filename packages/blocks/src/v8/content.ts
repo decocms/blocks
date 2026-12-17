@@ -80,11 +80,20 @@ export class ContentStore {
   /** Draft reads shared under one release check, by the check's number, then the pointer (`#draftFiles`). */
   readonly #draftReads = new Map<number, Map<string, Promise<Map<string, DraftState>>>>();
   readonly #draftHosts: readonly string[];
+  /** `createCMS({ site })`: a draft must be this site's. */
+  readonly #site: string | undefined;
   /** The snapshot this store last loaded, for a loader that can't peek. */
   #latest: Snapshot | undefined;
 
-  constructor(source: Snapshot | Loader, draftHosts: readonly string[] = DEFAULT_DRAFT_HOSTS) {
+  constructor(
+    source: Snapshot | Loader,
+    draftHosts: readonly string[] = DEFAULT_DRAFT_HOSTS,
+    site?: string,
+  ) {
     this.#source = source;
+    this.#site = site ?? (isHostedSource(source) ? source.site : undefined);
+    // ponytail: a store with bundled content knows no site, so it can't tell
+    // its own draft from another site's; binding it needs a site id option.
     this.#draftHosts = draftHosts;
   }
 
@@ -314,9 +323,11 @@ export class ContentStore {
     releaseCheck: string | null | undefined,
   ): Promise<Map<string, DraftState>> {
     const read = () =>
-      fetchDraft(pointer, { domains: this.#draftHosts }).catch((error: unknown) => {
-        throw errors.loaderFailed("the draft's changes couldn't be fetched", error);
-      });
+      fetchDraft(pointer, { domains: this.#draftHosts, site: this.#site }).catch(
+        (error: unknown) => {
+          throw errors.loaderFailed("the draft's changes couldn't be fetched", error);
+        },
+      );
     const check = this.updatable ? this.#checkNumber(releaseCheck) : undefined;
     if (check === undefined) return read();
     const key = `${pointer.host}${pointer.path}@${pointer.version}`;
