@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { Await, createFileRoute } from "@tanstack/react-router";
+import HotspotBannerView from "../HotspotBanner";
 import ProductHero from "../ProductHero";
 import PromoBanner from "../PromoBanner";
 import type { BlockDescriptor } from "../model";
@@ -13,6 +14,8 @@ function View({ block }: { block: BlockDescriptor | BlockDescriptor[] }) {
       return <PromoBanner {...block.props} />;
     case "product-hero":
       return <ProductHero {...block.props} />;
+    case "hotspot-banner":
+      return <HotspotBannerView {...block.props} />;
   }
 }
 

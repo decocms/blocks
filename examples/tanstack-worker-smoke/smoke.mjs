@@ -55,9 +55,30 @@ try {
 
   const live = await get("/deco/_liveness");
   check("liveness answers OK", live.status === 200 && (await live.text()) === "OK");
-  for (const path of ["/deco/meta", "/live/_meta", "/.decofile"]) {
+  for (const path of ["/deco/meta", "/live/_meta", "/.decofile", "/deco/widgets/Hotspots", "/deco/widgets/hotspots/x"]) {
     check(`${path} is 404`, (await get(path)).status === 404);
   }
+
+  // A site widget's page: the app's route renders WidgetHost, for the deco Editor's frame alone.
+  const widget = await get("/deco/widgets/hotspots");
+  const widgetBody = await widget.text();
+  check("a widget's page renders the app's route", widget.status === 200 && widgetBody.includes('data-deco-widget="hotspots"'), widget.status);
+  check(
+    "a widget's page is never stored or indexed",
+    widget.headers.get("cache-control") === "private, no-cache, no-store, must-revalidate" &&
+      widget.headers.get("cdn-cache-control") === "no-store" &&
+      widget.headers.get("x-robots-tag") === "noindex" &&
+      !widget.headers.has("x-cache"),
+    `${widget.headers.get("cache-control")} ${widget.headers.get("x-robots-tag")} ${widget.headers.get("x-cache")}`,
+  );
+  check(
+    "only Studio and the editor may frame a widget's page",
+    (widget.headers.get("content-security-policy") ?? "").startsWith("frame-ancestors 'self' https://studio.decocms.com") &&
+      (widget.headers.get("content-security-policy") ?? "").includes("https://editor.decocms.com") &&
+      !widget.headers.has("x-frame-options"),
+    widget.headers.get("content-security-policy"),
+  );
+  check("a widget's page sets no visitor cookie", !(widget.headers.get("set-cookie") ?? "").includes("deco_vid="));
 
   const first = await get("/summer-shirt/p");
   const body = await first.text();
