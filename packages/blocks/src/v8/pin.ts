@@ -124,8 +124,13 @@ export class Pin {
 }
 
 /** The walk a request starts from: its page (when known) plus the redirects block. */
-export function rootsOf(content: IndexedContent, name: string | undefined): string[] {
+export function rootsOf(
+  content: IndexedContent,
+  name: string | undefined,
+  withRedirects = true,
+): string[] {
   const roots = name !== undefined ? [name] : [];
+  if (!withRedirects) return roots;
   const redirects = redirectsBlockOf(content);
   if (redirects !== null && redirects !== name) roots.push(redirects);
   return roots;
@@ -148,11 +153,15 @@ function allCached(content: IndexedContent, names: readonly string[]): boolean {
  * page has the same path in both), warming the current one's missing blocks in
  * the background.
  */
-export function choosePin(selection: Selection, name: string | undefined): Pin {
+export function choosePin(
+  selection: Selection,
+  name: string | undefined,
+  withRedirects = true,
+): Pin {
   const { current, previous, variants } = selection;
   const onCurrent = () => new Pin(current, variants);
   if (current.draft || previous === undefined || current.source === undefined) return onCurrent();
-  const fresh = walk(current, rootsOf(current, name));
+  const fresh = walk(current, rootsOf(current, name, withRedirects));
   if (allCached(current, fresh)) return onCurrent();
   if (name !== undefined) {
     const now = entryOf(current, name);
@@ -161,7 +170,8 @@ export function choosePin(selection: Selection, name: string | undefined): Pin {
       return onCurrent();
     }
   }
-  if (!allCached(previous, walk(previous, rootsOf(previous, name)))) return onCurrent();
+  if (!allCached(previous, walk(previous, rootsOf(previous, name, withRedirects))))
+    return onCurrent();
   const source = current.source;
   const missing = fresh.filter((n) => !bodyInMemory(current, n));
   runInBackground(() =>

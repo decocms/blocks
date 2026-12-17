@@ -48,7 +48,7 @@
  *   sets on the Worker, when the site's `createCMS` has `site` but no
  *   telemetry destination (`applySiteToken`); never in `dev`.
  */
-import { type CMS, matchRoute, type Redirect } from "@decocms/blocks";
+import { type CMS, type Match, matchRoute, type Redirect, type Route } from "@decocms/blocks";
 import { readVisitor, serializeVisitor, type Visitor } from "@decocms/blocks/experiments";
 import { recordServerRequest } from "@decocms/blocks/metrics";
 import { applySiteToken, reportError } from "@decocms/blocks/telemetry";
@@ -67,6 +67,11 @@ import { type RequestAssignments, readAssignments } from "./assignments.ts";
 import { isCacheable } from "./cache.ts";
 import { dedupeSetCookies } from "./cookies.ts";
 import { type DraftDecision, decideDraft, hasDraftSignal } from "./drafts.ts";
+import {
+  createKvRedirects,
+  keepRedirectsOutOfWalk,
+  type RedirectsKvOptions,
+} from "./kvRedirects.ts";
 import { type CspOptions, htmlSecurityHeaders } from "./security.ts";
 import { type Device, detectDevice } from "./segment.ts";
 import { isServerFnPath } from "./serverFn.ts";
@@ -176,6 +181,15 @@ export interface DecoWorkerOptions<Env = unknown> {
     env: Env,
     ctx: ExecutionContextLike,
   ) => Response | null | undefined | Promise<Response | null | undefined>;
+  /**
+   * Where the CMS redirects come from: always KV (`DECO_KV`), keyed by the
+   * published `Redirects` block's version, written by the redirects sync (see
+   * `@decocms/tanstack/redirects-kv`). The worker then never loads the block.
+   * `whenMissing` covers a version not synced yet (or no binding): `"block"`
+   * (default) reads the block as before, warning once per isolate; `"none"`
+   * serves no CMS redirect.
+   */
+  redirectsKv?: RedirectsKvOptions;
 }
 
 export interface DecoWorker<Env> {
@@ -266,17 +280,33 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
   // subtree goes out in the same wave as the redirects block (the app's
   // later reads find the bodies by hash) and this client pins the index the
   // page's client pins.
-  async function redirectsFor(
+  const kvRedirects = createKvRedirects(options.redirectsKv);
+
+  /**
+   * The CMS redirect for a URL: from KV (see ./kvRedirects.ts), or from the
+   * redirects block when KV doesn't have this version. The page the URL
+   * routes to is prefetched first; once KV answers, the redirects block
+   * leaves the page's wave (`keepRedirectsOutOfWalk`), so it is never fetched.
+   */
+  async function redirectFor(
     url: URL,
     pointer: string | null,
     releaseCheck: string | undefined,
-  ): Promise<Redirect[]> {
+    env: unknown,
+  ): Promise<Match<Route> | null> {
     const client = pointer ? cms.client({ version: pointer, releaseCheck }) : cms.client();
     const [routes] = await client.routes();
     const match = matchRoute(url, { routes: routes ?? [] });
     if (match.kind === "match") client.prefetch(match.entry.name);
+    const fromKv = await kvRedirects.find(url, client, env);
+    if (fromKv.kind === "kv") {
+      if (kvRedirects.active) keepRedirectsOutOfWalk(cms);
+      return fromKv.match;
+    }
     const [list] = await client.redirects();
-    return list ?? [];
+    const redirects: Redirect[] = list ?? [];
+    if (!redirects.length) return null;
+    return matchRoute(url, { routes: [], redirects });
   }
 
   // The release's page templates, for `http.route`: the index's routes, read
@@ -377,12 +407,11 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     url: URL,
     pointer: string | null,
     releaseCheck: string | undefined,
+    env: unknown,
   ): Promise<Response | null> {
     try {
-      const redirects = await redirectsFor(url, pointer, releaseCheck);
-      if (!redirects.length) return null;
-      const match = matchRoute(url, { routes: [], redirects });
-      if (match.kind !== "redirect") return null;
+      const match = await redirectFor(url, pointer, releaseCheck, env);
+      if (match?.kind !== "redirect") return null;
       return new Response(null, { status: match.status, headers: { Location: match.location } });
     } catch {
       return null; // a content error never blocks the page
@@ -492,7 +521,7 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
       !isServerFnPath(url.pathname) &&
       !BYPASS_PATHS.some((p) => url.pathname.startsWith(p))
     ) {
-      const redirect = await findRedirect(url, draft, decision.releaseCheck);
+      const redirect = await findRedirect(url, draft, decision.releaseCheck, env);
       if (redirect) return { response: redirect, redirect: true };
     }
 
