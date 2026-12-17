@@ -232,6 +232,11 @@ export class Resolver {
     return alias;
   }
 
+  /** Whether `type` runs the built-in of that name (no site block replaces it). */
+  runsBuiltIn(type: string): boolean {
+    return own(this.#blocks, type) === undefined && typeof own(this.#builtIns, type) === "function";
+  }
+
   /** Block map first, then built-ins; a saved block of the same name loses (with a warning). */
   #functionFor(type: string): BlockFunction | undefined {
     const fn = own(this.#blocks, type) ?? own(this.#builtIns, type);

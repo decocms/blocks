@@ -15,6 +15,7 @@ import { keepAlive } from "./background.ts";
 import {
   entriesOf,
   type IndexedContent,
+  REDIRECTS_TYPE,
   redirectsBlockOf,
   routesOf,
   walk,
@@ -152,6 +153,13 @@ export class CMSClient implements Client {
     if (name === null) return [[], null];
     try {
       await pin.wave(walk(pin.content, [name]));
+      // Plain saved rules are the same for every request on this body: read
+      // once per body object (an LRU hit or a held body is the same object),
+      // so matchRoute's per-array trie is built once, not on every request.
+      if (resolver.runsBuiltIn(REDIRECTS_TYPE)) {
+        const plain = plainRulesOf(await pin.body(name));
+        if (plain !== null) return [plain, null];
+      }
       const value = await resolver.resolveEntry(name);
       return [rulesOf(value), null];
     } catch (error) {
@@ -229,6 +237,47 @@ export class CMSClient implements Client {
     }
     return [null, error];
   }
+}
+
+const plainRules = new WeakMap<object, readonly Redirect[] | null>();
+
+/**
+ * The rules of a saved `redirects` body that needs no resolving (no
+ * `__resolveType` below the root), frozen and shared by every request on the
+ * same body object; `null` when the body must go through the resolver.
+ */
+function plainRulesOf(body: unknown): Redirect[] | null {
+  if (!isPlainObject(body)) return null;
+  const hit = plainRules.get(body);
+  if (hit !== undefined) return hit as Redirect[] | null;
+  let rules: Redirect[] | null = null;
+  if (body.__resolveType === REDIRECTS_TYPE && Array.isArray(body.redirects)) {
+    const list = body.redirects.filter(isPlainObject);
+    if (list.every(isPlainRule)) rules = Object.freeze(list.map(freezeRule)) as Redirect[];
+  }
+  plainRules.set(body, rules);
+  return rules;
+}
+
+/** A rule of primitives, or v7's `{ redirect: { …primitives } }`. */
+function isPlainRule(rule: Record<string, unknown>): boolean {
+  if ("__resolveType" in rule) return false;
+  return Object.values(rule).every(
+    (v) =>
+      v === null ||
+      typeof v !== "object" ||
+      (isPlainObject(v) &&
+        !("__resolveType" in v) &&
+        Object.values(v).every((w) => w === null || typeof w !== "object")),
+  );
+}
+
+/** A frozen copy, so no caller can change the shared saved content. */
+function freezeRule(rule: Record<string, unknown>): Redirect {
+  const copy: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rule))
+    copy[k] = isPlainObject(v) ? Object.freeze({ ...v }) : v;
+  return Object.freeze(copy) as unknown as Redirect;
 }
 
 /** The redirects block's value: its rules, each an object (both shapes `matchRoute` reads). */
