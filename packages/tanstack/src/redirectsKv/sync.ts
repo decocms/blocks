@@ -19,9 +19,11 @@
  *   4. Bookkeeping in `index:redirect-sources` (v8's own list, newest last):
  *      the last `retain` ids stay. An older id's index is deleted, and a set
  *      only it referenced is deleted once its marker is older than the grace
- *      window, marker first (#889's order). This GC only ever deletes sets a
- *      v8 index named: it never lists other markers, so v7 sets in the same
- *      namespace are safe from it.
+ *      window, marker first (#889's order). Shared with v7: before deleting
+ *      it reads every `index:redirects:*` in the namespace (v7 deployments'
+ *      v2 indexes and v8's) and keeps any set one of them names. It only
+ *      ever considers sets a pruned v8 version used, so a v7-only set is
+ *      never even a candidate.
  *
  * Running it once is the backfill: it writes whatever is published now.
  */
@@ -139,6 +141,27 @@ async function markerIsStale(kv: RedirectsKvWriter, set: string, now: number): P
   return now - ts >= REDIRECT_SET_GC_GRACE_MS;
 }
 
+/** Prefix of every `index:redirects:<id>`, v7 deployments' and v8 versions' alike. */
+const INDEX_PREFIX = redirectIndexKey("");
+
+/**
+ * The sets every `index:redirects:<id>` in the namespace names: v7's v2
+ * index (`{ set, hashes }`, decocms/blocks#889) and v8's. A v7 legacy index
+ * (a bare array) names no set.
+ */
+async function referencedSets(kv: RedirectsKvWriter): Promise<Set<string>> {
+  const sets = new Set<string>();
+  for (const key of await kv.list(INDEX_PREFIX)) {
+    try {
+      const value = JSON.parse((await kv.get(key)) ?? "null") as { set?: unknown } | null;
+      if (value && !Array.isArray(value) && typeof value.set === "string") sets.add(value.set);
+    } catch {
+      // Malformed: names nothing.
+    }
+  }
+  return sets;
+}
+
 /** Records `source` and deletes what only the pruned ids referenced. Returns keys deleted. */
 async function recordAndGc(
   kv: RedirectsKvWriter,
@@ -158,7 +181,12 @@ async function recordAndGc(
     deleted++;
   }
   const candidates = new Set(pruned.map((s) => s.set).filter((set) => !inUse.has(set)));
+  if (candidates.size === 0) return deleted;
+  // Shared with v7: a set any index still names (a v7 deployment's
+  // `index:redirects:<id>` v2, or another v8 version's) is never deleted.
+  const referenced = await referencedSets(kv);
   for (const set of candidates) {
+    if (referenced.has(set)) continue;
     if (!(await markerIsStale(kv, set, now))) continue;
     const keys = await kv.list(redirectSetPrefix(set));
     // Marker first: a set without all its rules must never look complete.

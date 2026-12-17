@@ -179,6 +179,24 @@ describe("syncRedirectsToKv", () => {
     expect(store.has(`${redirectSetPrefix("v7set")}/x`)).toBe(true);
   });
 
+  it("keeps a set a v7 deployment's index still names, even past the grace", async () => {
+    const { kv, store } = memoryKv();
+    const cdn = delivery();
+    let clock = 1_000_000;
+    const now = () => clock;
+    const v1 = cdn.publish([{ from: "/one", to: "/x" }]);
+    const first = await syncRedirectsToKv({ site: "acme", kv, fetch: cdn.fetch, retain: 1, now });
+    const set = first.set as string;
+    // A v7 deploy (#889's set mode) reuses the same content-addressed set.
+    store.set(redirectIndexKey("deploy-sha"), JSON.stringify({ set, hashes: [1] }));
+    clock += 2 * REDIRECT_SET_GC_GRACE_MS;
+    cdn.publish([{ from: "/two", to: "/x" }]);
+    await syncRedirectsToKv({ site: "acme", kv, fetch: cdn.fetch, retain: 1, now });
+    expect(store.has(redirectIndexKey(redirectsIndexId(v1)))).toBe(false);
+    expect(store.has(redirectSetMarkerKey(set))).toBe(true);
+    expect([...store.keys()].some((k) => k.startsWith(redirectSetPrefix(set)))).toBe(true);
+  });
+
   it("is what the worker reads: every rule answers from KV", async () => {
     const { kv, store } = memoryKv();
     const cdn = delivery();
