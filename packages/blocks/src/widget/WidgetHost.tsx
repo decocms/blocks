@@ -21,9 +21,12 @@
  * `pickAsset` posts `pick-asset` with a new `requestId` only while the latest
  * `init` lists the `pick-asset` capability and isn't read-only (else it
  * resolves `null` at once: an older editor would never answer), and resolves
- * on the `asset` with that id from the bound editor. A request still open
- * resolves `null` when an `init` drops the capability or turns read-only, and
- * when the host unmounts.
+ * on the `asset` with that id from the bound editor, with its `url` only when
+ * that is an absolute http(s) URL or a root-relative path (else `null`). A
+ * request still open resolves `null` when an `init` drops the capability or
+ * turns read-only, when its `signal` aborts, and when the host unmounts; its
+ * id is forgotten then, so a late answer settles nothing. There is no timeout:
+ * an upload in the editor's picker can take long.
  *
  * Renders an empty root on the server and on the first client render: only
  * an effect can tell whether the page is framed.
@@ -93,6 +96,27 @@ function isAsset(data: unknown): data is WidgetAssetMessage {
   );
 }
 
+const URL_BASE = "https://widget.invalid";
+
+/**
+ * The `asset` answer's URL as the widget may use it: an absolute http(s) URL,
+ * or a root-relative path (`/assets/a.png`) that stays on the page's origin
+ * (not `//host`, nor `/\host` and the like, which the URL parser reads as
+ * another host). Anything else (empty, `javascript:`, `data:`, a path without
+ * the leading `/`) is `null`.
+ */
+function assetUrl(url: string | null): string | null {
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url, URL_BASE);
+  } catch {
+    return null;
+  }
+  if (url.startsWith("/")) return parsed.origin === URL_BASE ? url : null;
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
 /** A malformed `capabilities` counts as none: the init itself still renders the widget. */
 function canPickAsset(message: WidgetInitMessage): boolean {
   return (
@@ -136,6 +160,7 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
   const [state, setState] = useState<State>({ phase: "starting" });
   const root = useRef<HTMLDivElement>(null);
   const session = useRef<Session | null>(null);
+  /** Each open request's `settle`, which forgets the request and resolves its promise. */
   const pending = useRef(new Map<string, (url: string | null) => void>());
 
   useEffect(() => {
@@ -158,19 +183,14 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
     }
     const requests = pending.current;
     const cancelRequests = () => {
-      const open = [...requests.values()];
-      requests.clear();
-      for (const resolve of open) resolve(null);
+      for (const settle of [...requests.values()]) settle(null);
     };
     let bound: string | null = null;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== parent || !trusted.includes(event.origin)) return;
       if (bound !== null && event.origin !== bound) return;
       if (isAsset(event.data)) {
-        const resolve = requests.get(event.data.requestId);
-        if (!resolve) return;
-        requests.delete(event.data.requestId);
-        resolve(event.data.url);
+        requests.get(event.data.requestId)?.(assetUrl(event.data.url));
         return;
       }
       if (!isInit(event.data)) return;
@@ -220,18 +240,36 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
   );
 
   // Stable, and reads the session when called: an old closure still asks the current editor, or gets null.
-  const pickAsset = useCallback((options: { accept: WidgetAssetKind }): Promise<string | null> => {
-    const editor = session.current;
-    const accept = options?.accept;
-    if (!editor || editor.readOnly || !editor.pickAsset || !WIDGET_ASSET_KINDS.includes(accept)) {
-      return Promise.resolve(null);
-    }
-    const requestId = newRequestId();
-    return new Promise((resolve) => {
-      pending.current.set(requestId, resolve);
-      post(editor.origin, { type: WIDGET_MESSAGE.pickAsset, requestId, accept });
-    });
-  }, []);
+  const pickAsset = useCallback(
+    (options: { accept: WidgetAssetKind; signal?: AbortSignal }): Promise<string | null> => {
+      const editor = session.current;
+      const accept = options?.accept;
+      const signal = options?.signal;
+      if (
+        !editor ||
+        editor.readOnly ||
+        !editor.pickAsset ||
+        !WIDGET_ASSET_KINDS.includes(accept) ||
+        signal?.aborted
+      ) {
+        return Promise.resolve(null);
+      }
+      const requests = pending.current;
+      const requestId = newRequestId();
+      return new Promise((resolve) => {
+        const abort = () => settle(null);
+        const settle = (url: string | null) => {
+          requests.delete(requestId);
+          signal?.removeEventListener("abort", abort);
+          resolve(url);
+        };
+        requests.set(requestId, settle);
+        signal?.addEventListener("abort", abort, { once: true });
+        post(editor.origin, { type: WIDGET_MESSAGE.pickAsset, requestId, accept });
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     const element = root.current;

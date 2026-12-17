@@ -329,10 +329,10 @@ describe("WidgetHost: pickAsset", () => {
     const result = await Promise.race([promise, Promise.resolve(open)]);
     return result === open ? "pending" : result;
   };
-  const pick = (accept: "image" | "video" | "file" = "image") => {
+  const pick = (accept: "image" | "video" | "file" = "image", signal?: AbortSignal) => {
     let promise: Promise<string | null> | undefined;
     act(() => {
-      promise = latest?.pickAsset({ accept });
+      promise = latest?.pickAsset({ accept, signal });
     });
     if (!promise) throw new Error("no widget rendered");
     return promise;
@@ -408,8 +408,70 @@ describe("WidgetHost: pickAsset", () => {
       page.send(data);
     }
     expect(await peek(image)).toBe("pending");
-    page.send(asset(requestId, ""));
-    expect(await image).toBe("");
+    page.send(asset(requestId, "/assets/ok.png"));
+    expect(await image).toBe("/assets/ok.png");
+  });
+
+  it.each([
+    ["an absolute https URL", "https://assets.example/a.png", "https://assets.example/a.png"],
+    ["an absolute http URL", "http://assets.example/a.png", "http://assets.example/a.png"],
+    ["an upper-case scheme", "HTTPS://assets.example/a.png", "HTTPS://assets.example/a.png"],
+    ["a root-relative path", "/assets/a b.png?v=1", "/assets/a b.png?v=1"],
+    ["an empty string", "", null],
+    ["javascript:", "javascript:alert(1)", null],
+    ["data:", "data:image/png;base64,AAAA", null],
+    ["blob:", "blob:https://assets.example/1", null],
+    ["another scheme", "ftp://assets.example/a.png", null],
+    ["a protocol-relative URL", "//evil.example/a.png", null],
+    ["a backslash the parser reads as another host", "/\\evil.example/a.png", null],
+    ["a tab the parser drops into //host", "/\t/evil.example/a.png", null],
+    ["a relative path without the leading slash", "assets/a.png", null],
+    ["a scheme with no host", "https:a.png", null],
+    ["a leading space", " https://assets.example/a.png", null],
+  ])("an asset url: %s", async (_, url, expected) => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const image = pick();
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    page.send(asset(requestId, url));
+    expect(await image).toBe(expected);
+  });
+
+  it("a signal: aborting resolves null and forgets the request, so a late answer is ignored", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const controller = new AbortController();
+    const image = pick("image", controller.signal);
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    expect(await peek(image)).toBe("pending");
+    controller.abort();
+    expect(await image).toBeNull();
+
+    // The next request is open; the aborted one's late answer doesn't settle it.
+    const next = pick();
+    const [, [{ requestId: nextId }]] = picks(page.posted) as [unknown, [{ requestId: string }]];
+    page.send(asset(requestId, "https://assets.example/late.png"));
+    expect(await peek(next)).toBe("pending");
+    page.send(asset(nextId, "https://assets.example/b.png"));
+    expect(await next).toBe("https://assets.example/b.png");
+  });
+
+  it("a signal already aborted resolves null at once and posts nothing", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    expect(await pick("image", AbortSignal.abort())).toBeNull();
+    expect(picks(page.posted)).toEqual([]);
+  });
+
+  it("an answer before the abort wins; the abort afterwards changes nothing", async () => {
+    const page = mount({});
+    page.send(init([], PICKS));
+    const controller = new AbortController();
+    const image = pick("image", controller.signal);
+    const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
+    page.send(asset(requestId, "https://assets.example/a.png"));
+    controller.abort();
+    expect(await image).toBe("https://assets.example/a.png");
   });
 
   it.each([
@@ -459,9 +521,19 @@ describe("WidgetHost: pickAsset", () => {
     const [[{ requestId }]] = picks(page.posted) as [[{ requestId: string }]];
     page.send(init([], extra));
     expect(await image).toBeNull();
-    page.send(asset(requestId, "https://assets.example/late.png"));
     expect(await pick()).toBeNull();
     expect(picks(page.posted)).toHaveLength(1);
+
+    // Offered again: a new request is open, and the old one's late answer settles nothing.
+    page.send(init([], PICKS));
+    const next = pick();
+    const [, [{ requestId: nextId }]] = picks(page.posted) as [unknown, [{ requestId: string }]];
+    expect(nextId).not.toBe(requestId);
+    page.send(asset(requestId, "https://assets.example/late.png"));
+    expect(await peek(next)).toBe("pending");
+    expect(await image).toBeNull();
+    page.send(asset(nextId, "https://assets.example/b.png"));
+    expect(await next).toBe("https://assets.example/b.png");
   });
 
   it("unmounting resolves the open requests with null; a stale pickAsset then posts nothing", async () => {
