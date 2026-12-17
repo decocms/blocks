@@ -1,9 +1,9 @@
 // @vitest-environment node
 /**
- * A cold isolate with the KV binding never downloads the Redirects block:
- * the worker drops it from the page's wave before the first client exists,
- * not after KV's first answer (the per-isolate 17.7 MB this whole path exists
- * to avoid, on Miess). A real CMS over a stubbed delivery CDN, end to end.
+ * The worker never puts the Redirects block in a page's prefetch, with or
+ * without KV: with KV a cold isolate never downloads it (17.7 MB on Miess);
+ * without KV only `client.redirects()` reads it. A real CMS over a stubbed
+ * delivery CDN, end to end.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCMS, resetForTests } from "../../../blocks/src/v8/cms";
@@ -21,7 +21,7 @@ import { recordingEntry, TestContext } from "./testing.ts";
 
 const RULES = [{ from: "/old", to: "/", permanent: true }];
 
-async function setup() {
+async function setup(whenMissing: "block" | "none" = "block") {
   resetForTests();
   const api = fakeDelivery();
   await api.publish({
@@ -37,10 +37,11 @@ async function setup() {
     store.set(redirectSetKey(set, path), JSON.stringify(rule));
   store.set(redirectIndexKey(redirectsIndexId(version)), JSON.stringify(indexOf(set, compiled)));
   const kv = { get: async (key: string) => store.get(key) ?? null };
+  const cms = createCMS({ blocks: {}, site: "acme" });
   const worker = createDecoWorker({
     serverEntry: recordingEntry(),
-    cms: createCMS({ blocks: {}, site: "acme" }),
-    redirectsKv: { edgeCache: null },
+    cms,
+    redirectsKv: { edgeCache: null, whenMissing },
   });
   const ctx = new TestContext();
   const get = async (path: string, env: Record<string, unknown>) => {
@@ -49,7 +50,7 @@ async function setup() {
     await new Promise((resolve) => setTimeout(resolve, 20));
     return response;
   };
-  return { api, get, kv, redirectsKey: `blocks/${version}.json` };
+  return { api, cms, get, kv, redirectsKey: `blocks/${version}.json` };
 }
 
 afterEach(() => {
@@ -66,10 +67,24 @@ describe("a cold isolate with KV on", () => {
     expect(redirect.headers.get("location")).toBe("/");
     expect(api.keys()).not.toContain(redirectsKey);
   });
+});
 
-  it("without the binding, reads the block as before", async () => {
-    const { api, get, redirectsKey } = await setup();
-    expect((await get("/old", {})).status).toBe(301);
+describe("without KV", () => {
+  it("a page's prefetch leaves the block out", async () => {
+    // whenMissing "none": no redirects() read, so any download is the prefetch's.
+    const { api, get, redirectsKey } = await setup("none");
+    expect((await get("/", {})).status).toBe(200);
+    expect(api.keys()).toContain(`blocks/${api.hashOf("Home")}.json`);
+    expect(api.keys()).not.toContain(redirectsKey);
+  });
+
+  it("client.redirects() still reads the rules, and the worker redirects", async () => {
+    const { api, cms, get, redirectsKey } = await setup();
+    const [rules] = await cms.forRelease().redirects();
+    expect(rules).toEqual(RULES);
     expect(api.keys()).toContain(redirectsKey);
+    const redirect = await get("/old", {});
+    expect(redirect.status).toBe(301);
+    expect(redirect.headers.get("location")).toBe("/");
   });
 });

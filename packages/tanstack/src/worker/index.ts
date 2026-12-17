@@ -184,8 +184,8 @@ export interface DecoWorkerOptions<Env = unknown> {
   /**
    * Where the CMS redirects come from: always KV (`DECO_KV`), keyed by the
    * published `Redirects` block's version, written by the redirects sync.
-   * With the binding present the
-   * block is kept out of every page's prefetch, so a synced site never loads it.
+   * The block is never part of a page's prefetch, so a synced site never
+   * loads it.
    * `whenMissing` covers a version not synced yet (or no binding): `"block"`
    * (default) reads the block as before, warning once per isolate; `"none"`
    * serves no CMS redirect.
@@ -283,11 +283,12 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
 
   /**
    * The CMS redirect for a URL: from KV (see ./kvRedirects.ts), or from the
-   * redirects block when KV doesn't have this version. With the KV binding
-   * in `env`, the redirects block leaves every page's wave
-   * (`keepRedirectsOutOfWalk`) before the first client exists, so a cold
-   * isolate never fetches it with the page; when KV lacks the version,
-   * `client.redirects()` still reads it on demand.
+   * redirects block when KV doesn't have this version (or there's no
+   * binding): `client.redirects()` reads it on demand. The page's prefetch
+   * never includes it: the worker reads redirects itself (KV, or
+   * `client.redirects()`, whose own fetch runs in parallel with the page's
+   * prefetch), so the block leaves every page's wave before the first
+   * client exists, with or without KV.
    */
   async function redirectFor(
     url: URL,
@@ -296,7 +297,7 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     env: unknown,
     ctx?: ExecutionContextLike,
   ): Promise<Match<Route> | null> {
-    if (kvRedirects.bound(env)) keepRedirectsOutOfWalk(cms);
+    keepRedirectsOutOfWalk(cms);
     const client = pointer ? cms.client({ version: pointer, releaseCheck }) : cms.client();
     const [routes] = await client.routes();
     const match = matchRoute(url, { routes: routes ?? [] });

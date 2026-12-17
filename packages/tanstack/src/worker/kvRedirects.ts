@@ -166,16 +166,14 @@ async function versionOf(client: Client): Promise<string | null> {
   return version ?? null;
 }
 
-/** Stops every client of `cms` fetching the redirects block with its page (KV answers instead). */
+/** Stops every client of `cms` fetching the redirects block with its page (the worker reads redirects itself). */
 export function keepRedirectsOutOfWalk(cms: CMS): void {
-  const set = (cms as unknown as Record<symbol, unknown>)[REDIRECTS_IN_WALK];
+  const set = (cms as unknown as Record<symbol, unknown> | undefined)?.[REDIRECTS_IN_WALK];
   if (typeof set === "function") set.call(cms, false);
 }
 
 export interface KvRedirects {
   find(url: URL, client: Client, env: unknown, ctx?: WaitUntil): Promise<KvRedirectResult>;
-  /** Whether `env` has the KV binding (then the block stays out of every page's wave). */
-  bound(env: unknown): boolean;
   /** Whether any version was answered from KV in this isolate. */
   readonly active: boolean;
 }
@@ -279,7 +277,6 @@ export function createKvRedirects(
   };
 
   return {
-    bound: (env) => kvOf(env) !== undefined,
     get active() {
       return active;
     },
