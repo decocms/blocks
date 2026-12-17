@@ -1,7 +1,12 @@
 /**
  * Site widgets: a field's own editor, written by the site and shown by the
  * deco Editor in an iframe on the site's origin, in place of the field's
- * default form (which shows only when the widget fails to load).
+ * default form. The form is not rendered while the widget loads or works;
+ * it shows only when the widget fails (no preview origin, no `ready` within
+ * 8 s of the iframe's `load`, an `error`). So a widget edits every field the
+ * content needs. This changed after 8.31.0, which showed the form below the
+ * widget: a widget written then that edits only part of the value must now
+ * edit the rest too, or those fields can be edited only in JSON mode.
  * Browser-safe, no dependencies; types plus a few constants, shared by the
  * site's side (`WidgetHost` in `@decocms/blocks/widget`) and the editor,
  * which keeps its own copy of the same values.
@@ -20,12 +25,14 @@
  *    the widget. The widget posts `change` with the field's whole new value,
  *    `resize` with its content's height in CSS px, and `error` when it can't
  *    serve (an unknown name).
- * 4. An editor that lists `pick-asset` in `init`'s `capabilities` answers a
- *    widget's `pick-asset` with one `asset` of the same `requestId`: the URL
- *    the user chose in the editor's own asset picker (upload included), or
- *    `null`. The widget never uploads and never sees a credential. Without
- *    the capability the widget sends no `pick-asset` (an older editor would
- *    never answer).
+ * 4. An editor that lists `pick-asset` in `init`'s `capabilities` answers
+ *    each valid `pick-asset` exactly once, with one `asset` of the same
+ *    `requestId`: the URL the user chose in the editor's own asset picker
+ *    (upload included), as its image or file field stores it (an absolute
+ *    http(s) URL or a root-relative `/assets/…` path), or `null` (cancelled,
+ *    refused, failed). It may take as long as the upload. The widget never
+ *    uploads and never sees a credential. Without the capability the widget
+ *    sends no `pick-asset` (an older editor would never answer).
  *
  * Trust, on both sides: exact origins, and the window the message came from.
  * The widget accepts a message only from `window.parent` at exactly one of

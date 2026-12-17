@@ -131,6 +131,9 @@ content needs (the image, each pin's product, removing a pin), not only the
 part that needs a custom UI. A field the widget doesn't show can't be edited
 in the editor, except in JSON mode.
 
+This changed after 8.31.0, which showed the form under the widget. A widget
+written then that edits only part of its value must now edit all of it.
+
 The default form is the fallback: the editor shows it instead when it has no
 preview origin, when the widget page doesn't say it is ready within 8 seconds
 of the iframe's `load` or reports an error, and in JSON mode. Agents and the
@@ -192,20 +195,34 @@ widget under its name.
 ```tsx
 // src/widgets.tsx
 import { defineWidget } from "@decocms/blocks/widget";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { HotspotBanner } from "./sections/HotspotBanner";
 
 const hotspots = defineWidget<HotspotBanner>(({ value, onChange, readOnly, pickAsset }) => {
+  // Read after an await: an `init` may replace `value` while the picker is open.
+  const latest = useRef(value);
+  latest.current = value;
+  const [picking, setPicking] = useState(false);
+  const chooser = useRef<HTMLButtonElement>(null);
   const image = value?.image ?? "";
   const pins = value?.pins ?? [];
-  const save = (next: Partial<HotspotBanner>) => onChange({ ...value, image, pins, ...next });
+  const save = (next: Partial<HotspotBanner>) => {
+    const current = latest.current;
+    onChange({ ...current, image: current?.image ?? "", pins: current?.pins ?? [], ...next });
+  };
   const percent = (offset: number, size: number) => Math.round((offset / size) * 1000) / 10;
   return (
     <div>
       <button
+        ref={chooser}
         type="button"
-        disabled={readOnly}
+        disabled={readOnly || picking}
         onClick={async () => {
+          setPicking(true);
           const url = await pickAsset({ accept: "image" });
+          flushSync(() => setPicking(false)); // enabled before it takes focus back
+          chooser.current?.focus();
           if (url) save({ image: url });
         }}
       >
@@ -262,7 +279,7 @@ export const widgets = { hotspots };
 ```
 
 - `onChange` takes the field's **whole** value: spread the parts the widget
-  doesn't edit (`{ ...value, pins }`), or they are lost.
+  doesn't edit, or they are lost.
 - Send JSON only: no `Date`, function or class instance. The editor checks
   every value against the field's schema and drops one that doesn't fit.
 - A value the editor sends later (an edit in JSON mode, an undo) replaces the
@@ -275,26 +292,30 @@ export const widgets = { hotspots };
 
 ### Pick an image, video or file
 
-`pickAsset({ accept: "image" | "video" | "file" })` opens the editor's own
-asset picker, the one its image and file fields use, with the library, upload
-and drop. It resolves to the chosen asset's URL, as those fields store it, or
-`null`. The widget never uploads and never sees a credential: it gets a URL,
-and keeps it by putting it in the value with `onChange`, as above.
+`pickAsset({ accept: "image" | "video" | "file", signal? })` opens the
+editor's own asset picker, the one its image and file fields use, with the
+library, upload and drop. It resolves to the chosen asset's URL as those
+fields store it (an absolute http(s) URL or a root-relative `/assets/...`
+path), or `null`. The widget never uploads or sees a credential; it keeps
+the URL with `onChange`.
 
-- Call it from a click handler. The editor may refuse a request without a
-  user gesture, and opens one picker at a time; both answer `null`.
-- It resolves `null` at once, sending nothing, while the field is read-only
-  and in an editor that can't pick assets (one older than the feature).
-- A `null` is not an error: leave the value as it was.
+- `null` means cancelled, refused or failed: leave the value as it was.
+- It is `null` at once while the field is read-only or the editor predates
+  the feature, and when `signal` aborts or the widget unmounts. Otherwise it
+  waits for the editor, as long as an upload takes: there is no timeout.
+- Call it from a click: the editor refuses one without a user gesture, and
+  opens one picker at a time.
+- After the `await`, build the value from the latest `value` (the `latest`
+  ref), not the click's: the editor may have sent a newer one meanwhile.
 
 ### Mount the route
 
 The editor frames `<preview origin>/deco/widgets/<name>`. The page renders
 `WidgetHost` with the widgets and the binding's `studioOrigins()`, the exact
-editor origins it talks to (the Studio channel's list).
+editor origins it talks to.
 
 **TanStack Start**: `src/routes/deco/widgets/$name.tsx`. `createDecoWorker`
-lets `GET /deco/widgets/<name>` reach the app (no CMS redirect, `routes` or
+lets `GET /deco/widgets/<name>` reach the app (no redirect, `routes` or
 `pageCache`) with `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`
 and the `frame-ancestors` every page gets; any other `/deco/` path stays a 404.
 
@@ -342,13 +363,12 @@ export default async function Page({ params }: { params: Promise<{ name: string 
 }
 ```
 
-`draftProxy` passes the path to the page with no draft, visitor or
-assignments, and `noindex`; `force-dynamic` makes Next answer `private,
-no-store`. In a proxy of your own, `rewriteToDraftRoute` and
-`rewriteToAssignmentsRoute` leave the path alone; send the `noindex` yourself,
-for example a `next.config` `headers()` rule for `/deco/widgets/:name` with
-`X-Robots-Tag: noindex`. The page needs the same `frame-ancestors` as the
-others (`withStudioCsp` on every path).
+`draftProxy` passes the path on with no draft, visitor or assignments, and
+`noindex`; `force-dynamic` makes Next answer `private, no-store`. A proxy of
+your own: `rewriteToDraftRoute` and `rewriteToAssignmentsRoute` leave the path
+alone; send `X-Robots-Tag: noindex` yourself (a `next.config` `headers()` rule
+for `/deco/widgets/:name`). The page needs the others' `frame-ancestors`
+(`withStudioCsp` on every path).
 
 ### When it doesn't show
 
@@ -358,5 +378,5 @@ others (`withStudioCsp` on every path).
 | The editor shows the form and a notice, no widget | No route, a name that isn't in `widgets` (the page says so), the page blocked by `frame-ancestors`, or the schema not pushed |
 | No widget and no notice | `@widget` on a section's own `Props` (ignored: put the data in a field), or a name that breaks the name rule |
 | An edit in the widget isn't saved | The value doesn't fit the schema (the editor drops it), the field is read-only, or `onChange` got only part of the value |
-| A field can't be edited in the editor | The widget doesn't show it: the widget replaces the form, so it must edit every field |
-| `pickAsset` always resolves `null` | Not called from a click, the field is read-only, another picker is open, or the editor predates asset picking |
+| A field can't be edited | The widget doesn't edit it: it replaces the form |
+| `pickAsset` always gives `null` | Not called from a click, read-only, another picker open, or an older editor |
