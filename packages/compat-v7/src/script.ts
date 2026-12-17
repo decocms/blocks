@@ -1,9 +1,12 @@
 /**
  * v7's inline-script helpers (`@decocms/blocks/sdk/useScript` on 7.x), with
  * the same output byte for byte (`script.test.ts` pins it against v7's own
- * code). The one change: v7 logged a development warning on each new
+ * code), but for two changes. v7 logged a development warning on each new
  * function, read from `process.env.NODE_ENV`; a package reads no
- * environment, so the warning is gone. The advice stands: prefer
+ * environment, so the warning is gone. And the JSON of the arguments has
+ * `<`, U+2028 and U+2029 written as `\u` escapes (the same value to
+ * JavaScript), so an argument holding `</script>` or `<!--` can't end or
+ * change the `<script>` element the code is inlined in. The advice stands: prefer
  * {@link inlineScript} with a string, because `fn.toString()` can differ
  * between the server and the client build and break hydration.
  *
@@ -62,9 +65,24 @@ export function useScript<T extends (...args: any[]) => void>(
     minified = minifyJs(fnStr);
     cacheSet(fnStr, minified);
   }
-  const serializedArgs = args.map((a) => JSON.stringify(a)).join(",");
+  const serializedArgs = args.map(scriptSafeJson).join(",");
   return `(${minified})(${serializedArgs})`;
 }
+
+/**
+ * `JSON.stringify(value)` for inlining in a `<script>`: these characters only
+ * occur inside JSON string literals, where the `\u` escape is the same value.
+ * `undefined` stays `undefined`, as `JSON.stringify` returns it.
+ */
+function scriptSafeJson(value: unknown): string | undefined {
+  return JSON.stringify(value)?.replace(/[<\u2028\u2029]/g, (c) => SCRIPT_ESCAPES[c] ?? c);
+}
+
+const SCRIPT_ESCAPES: Record<string, string> = {
+  "<": "\\u003c",
+  "\u2028": "\\u2028",
+  "\u2029": "\\u2029",
+};
 
 /**
  * {@link useScript} as a `data:` URI for `<script src="…">`.
