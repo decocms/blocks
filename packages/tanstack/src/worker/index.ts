@@ -4,7 +4,10 @@
  * hatch (`routes`). What every site gets, with no option:
  *
  * - `/deco/_liveness` answers `OK`; v7's admin paths (`/deco/*`, `/live/*`,
- *   `/.decofile`) answer 404.
+ *   `/.decofile`) answer 404, except a site widget's page: `GET
+ *   /deco/widgets/<name>` (a valid name) reaches the app, never a CMS
+ *   redirect, `routes` or `pageCache`, and answers `no-store` and `noindex`
+ *   with the page's `frame-ancestors` (`@decocms/blocks/widget`).
  * - Versions: the host allowlist (`./drafts.ts`) for a Studio link's version
  *   (a draft, or a published release by its commit SHA, with the preview's
  *   moment and switched tests and campaigns), the draft cookie, the
@@ -198,15 +201,37 @@ export interface DecoWorker<Env> {
 }
 
 const LIVENESS_PATH = "/deco/_liveness";
-/** v7's admin protocol paths: v8 sites serve none of them. */
+/** v7's admin protocol paths: v8 sites serve none of them (a site widget's page aside). */
 const REMOVED_ADMIN_PATHS = ["/deco/", "/live/", "/.decofile"];
+/**
+ * A site widget's page, `/deco/widgets/<name>`: the app renders `WidgetHost`
+ * there and the deco Editor frames it. `WIDGET_PATH_PREFIX` and
+ * `WIDGET_NAME_PATTERN` of `@decocms/blocks/protocol` (held equal by a test).
+ */
+const WIDGET_PATH_PREFIX = "/deco/widgets/";
+const WIDGET_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const BYPASS_PATHS = ["/_build"];
 const STATIC_PATHS = ["/fonts/"];
 const FINGERPRINTED_ASSET_RE = /(?:\/_build)?\/assets\/.*-[a-zA-Z0-9_-]{8,}\.\w+$/;
 const PRIVATE_NO_CACHE = "private, no-cache, no-store, must-revalidate";
 /** Paths the worker (or TanStack Start) serves under a fixed template, for `http.route`. */
 const FIXED_ROUTES = [LIVENESS_PATH];
-const PREFIX_ROUTES = ["/_serverFn/", "/_server/", "/_build/", "/assets/", "/fonts/"];
+const PREFIX_ROUTES = [
+  "/_serverFn/",
+  "/_server/",
+  "/_build/",
+  "/assets/",
+  "/fonts/",
+  WIDGET_PATH_PREFIX,
+];
+
+/** Whether `pathname` is a site widget's page: the prefix, then one valid name. */
+function isWidgetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith(WIDGET_PATH_PREFIX) &&
+    WIDGET_NAME_PATTERN.test(pathname.slice(WIDGET_PATH_PREFIX.length))
+  );
+}
 
 /** The template of a path the worker knows without the content, or `null`. */
 function fixedRoute(pathname: string): string | null {
@@ -430,6 +455,8 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     routed?: true;
     /** A CMS redirect. */
     redirect?: true;
+    /** A site widget's page: private, `no-store`, `noindex`. */
+    widget?: true;
     /** The visitor's `deco_vid` cookie, on a first visit to the live site. */
     visitorCookie?: string;
   }
@@ -505,6 +532,19 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
         }),
       };
     }
+    // A site widget's page: the app's, rendered for the editor alone. No CMS
+    // redirect, `routes` or `pageCache`, no visitor and no assignments: it shows
+    // no content, only the value the editor posts to it.
+    if (readOnly && isWidgetPath(url.pathname)) {
+      const render = renderer(
+        request,
+        env,
+        ctx,
+        { draft, unavailable: decision.unavailable === true, url },
+        errors,
+      );
+      return { response: await render(), widget: true };
+    }
     if (REMOVED_ADMIN_PATHS.some((p) => url.pathname.startsWith(p))) {
       return {
         response: new Response("Not Found", {
@@ -565,26 +605,18 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
   }
 
   /**
-   * A page or server-function request: the site's `pageCache` when it may
-   * cache it, else the app. A preview (any draft signal) always renders: its
-   * headers are set at the exit (`serve`).
+   * Renders `request` with the app, in the request scope (`runInScope`), with
+   * `x-page-status` applied and errors reported once.
    */
-  async function page(
+  function renderer(
     request: Request,
     env: Env,
     ctx: ExecutionContextLike,
-    inputs: {
-      draft: string | null;
-      preview: boolean;
-      unavailable: boolean;
-      url: URL;
-      visitor: Visitor | null;
-      assignments: RequestAssignments | undefined;
-    },
+    inputs: { draft: string | null; unavailable: boolean; url: URL },
     errors: ErrorCapture,
-  ): Promise<Served> {
-    const { draft, preview, unavailable, url, visitor, assignments } = inputs;
-    const render = async (scope?: { csegToken?: string }): Promise<Response> => {
+  ): (scope?: { csegToken?: string }) => Promise<Response> {
+    const { draft, unavailable, url } = inputs;
+    return async (scope) => {
       const source = isServerFnPath(url.pathname) ? "action" : "render";
       let reported = false;
       const report = (error: unknown, status?: number) => {
@@ -611,6 +643,29 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
         throw error;
       }
     };
+  }
+
+  /**
+   * A page or server-function request: the site's `pageCache` when it may
+   * cache it, else the app. A preview (any draft signal) always renders: its
+   * headers are set at the exit (`serve`).
+   */
+  async function page(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContextLike,
+    inputs: {
+      draft: string | null;
+      preview: boolean;
+      unavailable: boolean;
+      url: URL;
+      visitor: Visitor | null;
+      assignments: RequestAssignments | undefined;
+    },
+    errors: ErrorCapture,
+  ): Promise<Served> {
+    const { draft, preview, url, visitor, assignments } = inputs;
+    const render = renderer(request, env, ctx, inputs, errors);
 
     if (draft !== null || preview) return { response: await render() };
     // A signed request's page is that caller's: no shared cache may keep it,
@@ -683,9 +738,15 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     if (!response.headers.has("CDN-Cache-Control")) {
       response.headers.set("CDN-Cache-Control", "no-store");
     }
-    // A preview's response is never answered from a cache: the exact header,
-    // whatever the app or a route said. A fingerprinted asset stays immutable.
-    if (preview && !served.asset) {
+    // A site widget's page is the editor's alone: never stored, never indexed,
+    // whatever the app said (a preview's headers included).
+    if (served.widget) {
+      response.headers.set("Cache-Control", PRIVATE_NO_CACHE);
+      response.headers.set("CDN-Cache-Control", "no-store");
+      response.headers.set("X-Robots-Tag", "noindex");
+    } else if (preview && !served.asset) {
+      // A preview's response is never answered from a cache: the exact header,
+      // whatever the app or a route said. A fingerprinted asset stays immutable.
       for (const [k, v] of Object.entries(draftResponseHeaders(true))) {
         if (k.toLowerCase() !== "vary") response.headers.set(k, v);
         else appendVary(response.headers, v);

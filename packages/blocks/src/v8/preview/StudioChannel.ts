@@ -27,6 +27,7 @@
  * environment. The inline script itself needs the site's CSP `nonce`.
  */
 import { createElement, type ReactNode } from "react";
+import { exactOrigins } from "./origins.ts";
 
 export interface StudioChannelProps {
   /**
@@ -79,26 +80,6 @@ var a=w.location.ancestorOrigins;
 (a&&a.length?t.indexOf(a[0])<0?[]:[a[0]]:t).forEach(function(o){send(o,{type:"deco:ready"})});
 })();`;
 
-/** `value` as an exact http(s) origin (`https://host[:port]`; no wildcard), or `""`. */
-function asOrigin(value: unknown): string {
-  if (typeof value !== "string") return "";
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
-    // A host name or an IP address: a URL parser accepts `*` in a host, which a
-    // CSP source would read as a wildcard.
-    if (!/^(\[[0-9a-f:.]+\]|[a-z0-9_.-]+)$/.test(url.hostname)) return "";
-    return value === url.origin || value === `${url.origin}/` ? url.origin : "";
-  } catch {
-    return "";
-  }
-}
-
-/** The valid origins of `list`, normalized, each once. */
-function origins(list: readonly string[] | undefined): string[] {
-  return [...new Set((Array.isArray(list) ? list : []).map(asOrigin).filter(Boolean))];
-}
-
 /**
  * The Studio channel's bootstrap. Render it once, in the root layout's
  * `<body>` (the bindings' documents do).
@@ -108,7 +89,7 @@ export function StudioChannel({ studioOrigins, nonce }: StudioChannelProps): Rea
     "data-deco-studio-channel": "",
     // Always rendered, even when off (`[]`), so the server's and the client's
     // trees match when only one side sees the binding's environment override.
-    "data-studio-origins": JSON.stringify(origins(studioOrigins)),
+    "data-studio-origins": JSON.stringify(exactOrigins(studioOrigins)),
     nonce,
     suppressHydrationWarning: true,
     dangerouslySetInnerHTML: { __html: STUDIO_CHANNEL_SCRIPT },

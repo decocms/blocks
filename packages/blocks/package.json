@@ -149,6 +149,11 @@
 			"types": "./dist/v8/errorReporting.d.ts",
 			"source": "./src/v8/errorReporting.ts",
 			"default": "./dist/v8/errorReporting.js"
+		},
+		"./widget": {
+			"types": "./dist/widget/index.d.ts",
+			"source": "./src/widget/index.ts",
+			"default": "./dist/widget/index.js"
 		}
 	},
 	"scripts": {

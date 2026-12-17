@@ -169,6 +169,36 @@ describe("v8 core bundle", () => {
     }
   });
 
+  it("@decocms/blocks/widget bundles for a browser with no server code: only its own files, the origin rule, the widget protocol and React", () => {
+    const dir = mkdtempSync(join(tmpdir(), "blocks-widget-bundle-"));
+    try {
+      const metafile = join(dir, "meta.json");
+      const outfile = join(dir, "out.js");
+      bundle(
+        [
+          "--platform=browser",
+          '--define:process.env.NODE_ENV="production"',
+          `--metafile=${metafile}`,
+          `--outfile=${outfile}`,
+          "--log-level=error",
+        ],
+        "../widget/index.ts",
+      );
+      const output = readFileSync(outfile, "utf-8");
+      expect(output).not.toMatch(/node:|require\("(?!react)/);
+      expect(output).toContain("deco:widget:ready");
+      expect(output).not.toMatch(/createCMS|AsyncLocalStorage|deco:load/);
+      const inputs = Object.keys(JSON.parse(readFileSync(metafile, "utf-8")).inputs);
+      for (const input of inputs) {
+        expect(input, input).toMatch(
+          /(^|\/)(packages\/blocks\/src\/(widget\/[^/]+|v8\/preview\/origins\.ts|protocol\/widget\.ts)|node_modules\/(react|scheduler)\/.*)$/,
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("imports nothing at runtime but its own modules, the async store, the ciphertext format and the shared content hash (no React, no v7 code)", () => {
     // A real file, not /dev/stdout: esbuild leaves that empty on Linux.
     const dir = mkdtempSync(join(tmpdir(), "blocks-bundle-"));

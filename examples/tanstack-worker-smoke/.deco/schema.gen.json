@@ -14,6 +14,10 @@
         "product-hero": {
           "$ref": "#/definitions/cHJvZHVjdC1oZXJv",
           "namespace": "site"
+        },
+        "hotspot-banner": {
+          "$ref": "#/definitions/aG90c3BvdC1iYW5uZXI=",
+          "namespace": "site"
         }
       },
       "loaders": {
@@ -245,6 +249,77 @@
               "product-hero"
             ],
             "default": "product-hero"
+          }
+        }
+      },
+      "aG90c3BvdC1iYW5uZXI=@Props": {
+        "type": "object",
+        "properties": {
+          "banner": {
+            "type": "object",
+            "properties": {
+              "image": {
+                "type": "string",
+                "title": "Image"
+              },
+              "pins": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "number",
+                      "title": "X"
+                    },
+                    "y": {
+                      "type": "number",
+                      "title": "Y"
+                    },
+                    "product": {
+                      "type": "string",
+                      "title": "Product"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "product"
+                  ],
+                  "description": "A pin on the banner's image: where it sits, in % of the image's width and height."
+                },
+                "title": "Pins"
+              }
+            },
+            "required": [
+              "image",
+              "pins"
+            ],
+            "title": "Banner",
+            "widget": "hotspots"
+          }
+        },
+        "required": [
+          "banner"
+        ]
+      },
+      "aG90c3BvdC1iYW5uZXI=": {
+        "title": "hotspot-banner",
+        "type": "object",
+        "allOf": [
+          {
+            "$ref": "#/definitions/aG90c3BvdC1iYW5uZXI=@Props"
+          }
+        ],
+        "required": [
+          "__resolveType"
+        ],
+        "properties": {
+          "__resolveType": {
+            "type": "string",
+            "enum": [
+              "hotspot-banner"
+            ],
+            "default": "hotspot-banner"
           }
         }
       },
@@ -1279,6 +1354,10 @@
           {
             "$ref": "#/definitions/cHJvZHVjdC1oZXJv",
             "inputSchema": "#/definitions/cHJvZHVjdC1oZXJv@Props"
+          },
+          {
+            "$ref": "#/definitions/aG90c3BvdC1iYW5uZXI=",
+            "inputSchema": "#/definitions/aG90c3BvdC1iYW5uZXI=@Props"
           }
         ]
       }
@@ -1296,6 +1375,10 @@
           {
             "$ref": "#/definitions/cHJvZHVjdC1oZXJv",
             "inputSchema": "#/definitions/cHJvZHVjdC1oZXJv@Props"
+          },
+          {
+            "$ref": "#/definitions/aG90c3BvdC1iYW5uZXI=",
+            "inputSchema": "#/definitions/aG90c3BvdC1iYW5uZXI=@Props"
           }
         ]
       },

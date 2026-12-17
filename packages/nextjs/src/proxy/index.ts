@@ -49,6 +49,11 @@
  * The proxy measures no requests: it runs before Next routes and renders the
  * page. `http.server.request.duration` comes from Next's own request span
  * (`register` from `@decocms/nextjs/instrumentation`).
+ *
+ * A site widget's page (`/deco/widgets/<name>`, `@decocms/blocks/widget`) is
+ * the editor's, not the content's: neither rewrite moves it, and `draftProxy`
+ * passes it to the app as is (no draft, visitor or assignments), answered
+ * `private, no-cache, no-store, must-revalidate` and `X-Robots-Tag: noindex`.
  */
 import type { CMS, RequestVersion } from "@decocms/blocks";
 import { readVisitor, serializeVisitor, type Visitor } from "@decocms/blocks/experiments";
@@ -329,6 +334,20 @@ function forwardedHeaders(
   return headers;
 }
 
+/**
+ * A site widget's page, `/deco/widgets/<name>`: `WIDGET_PATH_PREFIX` and
+ * `WIDGET_NAME_PATTERN` of `@decocms/blocks/protocol` (held equal by a test).
+ */
+const WIDGET_PATH_PREFIX = "/deco/widgets/";
+const WIDGET_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function isWidgetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith(WIDGET_PATH_PREFIX) &&
+    WIDGET_NAME_PATTERN.test(pathname.slice(WIDGET_PATH_PREFIX.length))
+  );
+}
+
 /** Whether `pathname` is on the draft route: a site answers a direct hit there with its 404. */
 export function isDraftRoutePath(pathname: string): boolean {
   return pathname === DRAFT_ROUTE_PREFIX || pathname.startsWith(`${DRAFT_ROUTE_PREFIX}/`);
@@ -339,8 +358,8 @@ export function isDraftRoutePath(pathname: string): boolean {
  * signal: `off`, a refused host, a draft that can't be read) onto the draft
  * route, which is dynamic and never cached, keeping its path and forwarding
  * the version and, when given, the visitor (`decideVisitor`) and the
- * assignments (`decideAssignments`); `null` when the request isn't a preview
- * or is already on the draft route.
+ * assignments (`decideAssignments`); `null` when the request isn't a preview,
+ * is already on the draft route, or is a site widget's page.
  */
 export function rewriteToDraftRoute(
   request: NextRequest,
@@ -350,7 +369,7 @@ export function rewriteToDraftRoute(
 ): NextResponse | null {
   if (!decision.version && !decision.preview) return null;
   const url = request.nextUrl.clone();
-  if (isDraftRoutePath(url.pathname)) return null;
+  if (isDraftRoutePath(url.pathname) || isWidgetPath(url.pathname)) return null;
   url.pathname = `${DRAFT_ROUTE_PREFIX}${url.pathname}`;
   return NextResponse.rewrite(url, {
     request: { headers: forwardedHeaders(request, decision, visitor, assignments) },
@@ -375,8 +394,9 @@ const ASSIGNED_CACHE_CONTROL = "private, no-cache";
  * minutes stale (the first request after that still gets it while Next
  * renders it again), a banner switching on late, which is accepted.
  *
- * `null` for a preview request (it renders on the draft route, never cached)
- * and for a path already on the draft or assignments route. When the content
+ * `null` for a preview request (it renders on the draft route, never cached),
+ * for a path already on the draft or assignments route, and for a site
+ * widget's page. When the content
  * saves tests or campaigns, the response is marked `Cache-Control: private,
  * no-cache`: Next keeps one cached page per set of assignments, but the URL
  * the visitor asked for answers by their cookie and the moment, so a CDN in
@@ -392,7 +412,13 @@ export async function rewriteToAssignmentsRoute(
 ): Promise<NextResponse | null> {
   if (draft.version || draft.preview) return null;
   const url = request.nextUrl.clone();
-  if (isDraftRoutePath(url.pathname) || isAssignmentsRoutePath(url.pathname)) return null;
+  if (
+    isDraftRoutePath(url.pathname) ||
+    isAssignmentsRoutePath(url.pathname) ||
+    isWidgetPath(url.pathname)
+  ) {
+    return null;
+  }
   const { assignments, varies } = await readAssignmentsAndScope(cms, { visitor: visitor.visitor });
   url.pathname = assignmentsRoutePath(url.pathname, assignments);
   const response = NextResponse.rewrite(url, {
@@ -454,6 +480,14 @@ export function draftProxy(
   return async (request) => {
     if (assignments && isAssignmentsRoutePath(request.nextUrl.pathname)) {
       return new NextResponse(null, { status: 404 });
+    }
+    if (isWidgetPath(request.nextUrl.pathname)) {
+      const response = NextResponse.next({
+        request: { headers: draftRequestHeaders(request, INERT) },
+      });
+      response.headers.set("Cache-Control", "private, no-cache, no-store, must-revalidate");
+      response.headers.set("X-Robots-Tag", "noindex");
+      return response;
     }
     const decision = await decideDraft(cms, request);
     const visitor = decideVisitor(request, decision);
