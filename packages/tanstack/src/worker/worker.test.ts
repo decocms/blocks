@@ -5,6 +5,7 @@
  * always-on behaviour, and each option a site uses.
  */
 import { newVisitor, parseVisitor, serializeVisitor } from "@decocms/blocks/experiments";
+import { WIDGET_NAME_PATTERN, WIDGET_PATH_PREFIX } from "@decocms/blocks/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cacheVersion,
@@ -97,6 +98,115 @@ describe("always on: liveness and v7's admin paths", () => {
     expect(res.status).toBe(404);
     expect(res.headers.get("cdn-cache-control")).toBe("no-store");
     expect(entry.served).toHaveLength(0);
+  });
+});
+
+describe("always on: a site widget's page reaches the app", () => {
+  const WIDGET = `${WIDGET_PATH_PREFIX}hotspots`;
+  const FRAME_ANCESTORS =
+    "frame-ancestors 'self' https://studio.decocms.com https://studio-stg.decocms.com https://decocms.com https://*.decocms.com https://*.deco.studio https://editor.decocms.com";
+
+  it("GET /deco/widgets/<name> renders the app's page: private, no-store, noindex, framed by Studio and the editor", async () => {
+    const routes = vi.fn(() => new Response("routed"));
+    const { get, entry, seen } = setup({ routes }, () =>
+      html("<div data-deco-widget></div>", {
+        "cache-control": "public, max-age=600",
+      }),
+    );
+    const res = await get(WIDGET, { firstVisit: true });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("<div data-deco-widget></div>");
+    expect(entry.served.map((s) => new URL(s.url).pathname)).toEqual([WIDGET]);
+    expect(res.headers.get("cache-control")).toBe("private, no-cache, no-store, must-revalidate");
+    expect(res.headers.get("cdn-cache-control")).toBe("no-store");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex");
+    expect(res.headers.get("content-security-policy")).toBe(FRAME_ANCESTORS);
+    expect(res.headers.has("x-frame-options")).toBe(false);
+    // Not a page of the content: no pageCache, no routes, no visitor or assignments, no cookie.
+    expect(seen).toHaveLength(0);
+    expect(routes).not.toHaveBeenCalled();
+    expect(entry.served[0].headers.has("x-deco-visitor")).toBe(false);
+    expect(entry.served[0].headers.has("x-deco-assignments")).toBe(false);
+    expect(res.headers.has("set-cookie")).toBe(false);
+  });
+
+  it("HEAD reaches the app too", async () => {
+    const { get, entry } = setup();
+    const res = await get(WIDGET, { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(entry.served.map((s) => s.method)).toEqual(["HEAD"]);
+  });
+
+  it("forged decision headers never reach it", async () => {
+    const { get, entry } = setup();
+    await get(WIDGET, {
+      headers: { "x-deco-visitor": "forged", "x-deco-assignments": "forged" },
+    });
+    expect(entry.served[0].headers.has("x-deco-visitor")).toBe(false);
+    expect(entry.served[0].headers.has("x-deco-assignments")).toBe(false);
+  });
+
+  it("under a draft cookie it stays no-store and noindex, not a preview's revalidation", async () => {
+    const { get } = setup();
+    const res = await get(WIDGET, {
+      headers: { cookie: `__deco_draft=${encodeURIComponent(POINTER)}` },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-cache, no-store, must-revalidate");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex");
+  });
+
+  it("an app error keeps its status, with the widget page's headers", async () => {
+    const { get } = setup({}, () => html("oops", { "x-page-status": "500" }));
+    const res = await get(WIDGET);
+    expect(res.status).toBe(500);
+    expect(res.headers.get("cache-control")).toBe("private, no-cache, no-store, must-revalidate");
+  });
+
+  it("names the protocol accepts are served; every other path under /deco/ stays a 404", async () => {
+    const { get, entry } = setup();
+    for (const name of ["a", "0", "image-pins", "a".repeat(64)]) {
+      expect(WIDGET_NAME_PATTERN.test(name), name).toBe(true);
+      expect((await get(`${WIDGET_PATH_PREFIX}${name}`)).status, name).toBe(200);
+    }
+    expect(entry.served).toHaveLength(4);
+    for (const path of [
+      "/deco/widgets",
+      "/deco/widgets/",
+      "/deco/widgets/Hotspots",
+      "/deco/widgets/-hotspots",
+      "/deco/widgets/hot_spots",
+      "/deco/widgets/hotspots/",
+      "/deco/widgets/hotspots/extra",
+      "/deco/widgets/a%2Fb",
+      "/deco/widgets/..%2Fmeta",
+      `/deco/widgets/${"a".repeat(65)}`,
+      "/deco/widget/hotspots",
+      "/deco/meta",
+    ]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(404);
+      expect(res.headers.get("cdn-cache-control"), path).toBe("no-store");
+    }
+    expect(entry.served).toHaveLength(4);
+  });
+
+  it("a write to it is a 404", async () => {
+    const { get, entry } = setup();
+    const res = await get(WIDGET, { method: "POST", body: "{}" });
+    expect(res.status).toBe(404);
+    expect(entry.served).toHaveLength(0);
+  });
+
+  it("is measured under one fixed template", async () => {
+    const points = recordMetrics();
+    const { get } = setup();
+    await get(WIDGET);
+    await get(`${WIDGET_PATH_PREFIX}image-pins`);
+    expect(points.map((p) => [p.labels["http.route"], p.labels.status_class])).toEqual([
+      ["/deco/widgets/*", "2xx"],
+      ["/deco/widgets/*", "2xx"],
+    ]);
   });
 });
 
