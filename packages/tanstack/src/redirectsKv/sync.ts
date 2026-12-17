@@ -292,12 +292,21 @@ export function kvRestClient(options: {
   const fetcher = options.fetch ?? fetch;
   const root = `https://api.cloudflare.com/client/v4/accounts/${options.accountId}/storage/kv/namespaces/${options.namespaceId}`;
   const auth = { Authorization: `Bearer ${options.apiToken}` };
-  const call = async (path: string, init: RequestInit = {}): Promise<Response> => {
+  /**
+   * A REST call. Only a `get` takes a 404 as "no such key": anywhere else a
+   * 404 means the namespace doesn't exist (a wrong `namespaceId`), and must
+   * fail rather than report the keys written.
+   */
+  const call = async (
+    path: string,
+    init: RequestInit = {},
+    missingIsNull = false,
+  ): Promise<Response> => {
     const response = await fetcher(`${root}${path}`, {
       ...init,
       headers: { ...auth, ...(init.headers as Record<string, string> | undefined) },
     });
-    if (!response.ok && response.status !== 404) {
+    if (!response.ok && !(missingIsNull && response.status === 404)) {
       throw new Error(
         `KV ${init.method ?? "GET"} ${path}: ${response.status} ${await response.text()}`,
       );
@@ -310,7 +319,7 @@ export function kvRestClient(options: {
   };
   return {
     async get(key) {
-      const response = await call(value(key));
+      const response = await call(value(key), {}, true);
       return response.status === 404 ? null : response.text();
     },
     async put(key, text) {

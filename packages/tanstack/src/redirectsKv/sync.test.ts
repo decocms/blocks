@@ -254,4 +254,23 @@ describe("kvRestClient", () => {
     expect(calls.map((c) => c.size)).toEqual([10_000, 10_000, 5_000]);
     expect(await kv.list("redirect:set:")).toEqual(["k1", "k2"]);
   });
+
+  it("reads a 404 as no key on get, and fails every write on 404 (a wrong namespace)", async () => {
+    const fetcher = (async () =>
+      new Response('{"success":false,"errors":[{"code":10013}]}', { status: 404 })) as typeof fetch;
+    const kv = kvRestClient({
+      accountId: "acc",
+      namespaceId: "wrong",
+      apiToken: "secret",
+      fetch: fetcher,
+    });
+    expect(await kv.get("index:redirects:cms:v1")).toBeNull();
+    await expect(kv.put("k", "v")).rejects.toThrow(/KV PUT .* 404/);
+    await expect(kv.putMany([{ key: "k", value: "v" }])).rejects.toThrow(/KV PUT \/bulk: 404/);
+    await expect(kv.delete("k")).rejects.toThrow(/KV DELETE .* 404/);
+    await expect(kv.deleteMany(["k"])).rejects.toThrow(/KV POST \/bulk\/delete: 404/);
+    await expect(kv.list("redirect:set:")).rejects.toThrow(/404/);
+    const error = await kv.put("k", "v").catch((e: Error) => e);
+    expect(String(error)).not.toContain("secret");
+  });
 });
