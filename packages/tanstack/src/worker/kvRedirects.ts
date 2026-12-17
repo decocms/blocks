@@ -9,8 +9,8 @@
  * key only when the path's hash is in the index, which almost no path is.
  *
  * Precedence is `matchRoute`'s over the whole block: a rule scoped to the
- * request's exact query (`/x?map=ft`), then the exact path, then a path-only
- * pattern (`/old/:slug`, `/old/*`). Only GET and HEAD navigations get here
+ * request's exact query (`/x?map=ft`: its key, then a scoped pattern), then
+ * the exact path, then a path-only pattern (`/old/:slug`, `/old/*`). Only GET and HEAD navigations get here
  * (the worker's own check, as #771 did on v7).
  *
  * Not synced yet (no index for this version: a site before its first sync, a
@@ -27,9 +27,9 @@
 import { type Client, type CMS, type Match, matchRoute, type Route } from "@decocms/blocks";
 import {
   asRedirect,
+  lookupKey,
   parseIndex,
   parseStored,
-  pathKey,
   type RedirectIndex,
   redirectIndexKey,
   redirectPathHash,
@@ -229,19 +229,27 @@ export function createKvRedirects(
       }
       active = true;
       const empty = { routes: [] as Route[] };
-      if (url.search && index.scoped.length > 0) {
-        const scoped = matchRoute(url, { ...empty, redirects: index.scoped as never });
-        if (scoped.kind === "redirect") return { kind: "kv", match: scoped };
-      }
-      const path = pathKey(url.pathname);
-      if (hasHash(index.sortedHashes, redirectPathHash(path))) {
-        const rule = await exact(kv, index.set, path);
-        if (rule === undefined) return { kind: "kv", match: null };
-        if (rule !== null) {
-          const hit = matchRoute(url, { ...empty, redirects: [asRedirect(rule)] });
-          if (hit.kind === "redirect") return { kind: "kv", match: hit };
+      /** The rule under `key`, when the index has its hash: a redirect, `null`, or `undefined` (the read failed). */
+      const byKey = async (key: string): Promise<Match<Route> | null | undefined> => {
+        if (!hasHash(index.sortedHashes, redirectPathHash(key))) return null;
+        const rule = await exact(kv, index.set, key);
+        if (rule === undefined) return undefined;
+        if (rule === null) return null;
+        const hit = matchRoute(url, { ...empty, redirects: [asRedirect(rule)] });
+        return hit.kind === "redirect" ? hit : null;
+      };
+      if (url.search) {
+        const scopedKey = await byKey(lookupKey(url.pathname, url.search.slice(1)));
+        if (scopedKey === undefined) return { kind: "kv", match: null };
+        if (scopedKey) return { kind: "kv", match: scopedKey };
+        if (index.scoped.length > 0) {
+          const scoped = matchRoute(url, { ...empty, redirects: index.scoped as never });
+          if (scoped.kind === "redirect") return { kind: "kv", match: scoped };
         }
       }
+      const exactPath = await byKey(lookupKey(url.pathname));
+      if (exactPath === undefined) return { kind: "kv", match: null };
+      if (exactPath) return { kind: "kv", match: exactPath };
       if (index.pathOnly.length > 0) {
         const pattern = matchRoute(url, { ...empty, redirects: index.pathOnly as never });
         if (pattern.kind === "redirect") return { kind: "kv", match: pattern };

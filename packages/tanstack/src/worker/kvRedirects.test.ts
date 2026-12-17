@@ -24,6 +24,8 @@ const RULES = [
   { from: "/old", to: "/second-wins-never" },
   { from: "/files/*", to: "/archive/*" },
   { from: "/caf%C3%A9", to: "/coffee" },
+  { from: "/p/:id?cc=1", to: "/q/:id" },
+  { from: "/p/7?cc=1", to: "/seven" },
 ];
 
 /** A KV holding what the sync writes for `rules`, and the reads it served. */
@@ -72,6 +74,11 @@ const URLS = [
   "https://s.com/caf%C3%A9",
   "https://s.com/nothing",
   "https://s.com/OLD",
+  "https://s.com/old?map=ft&x=1",
+  "https://s.com/blog/hello?x=1",
+  "https://s.com/p/3?cc=1",
+  "https://s.com/p/7?cc=1",
+  "https://s.com/p/7?cc=2",
 ];
 
 describe("KV redirects", () => {
@@ -162,14 +169,29 @@ describe("KV redirects", () => {
 });
 
 describe("compileRedirects", () => {
-  it("keeps exact path-only rules as keys and the rest as ordered patterns", () => {
+  it("keeps exact rules (path-only or scoped to a query) as keys and the rest as ordered patterns", () => {
     const { exact, patterns } = compileRedirects(RULES);
     expect([...exact.keys()].sort()).toEqual(
-      ["/blog/featured", "/café", "/keep-query", "/legacy", "/old"].sort(),
+      [
+        "/blog/featured",
+        "/café",
+        "/keep-query",
+        "/legacy",
+        "/old",
+        "/old?map=ft",
+        "/p/7?cc=1",
+      ].sort(),
     );
     expect(exact.get("/old")).toEqual({ from: "/old", to: "/new", status: 301 });
+    expect(exact.get("/old?map=ft")).toEqual({ from: "/old?map=ft", to: "/scoped", status: 301 });
     expect(exact.get("/legacy")).toEqual({ from: "/legacy", to: "/modern", status: 301 });
-    expect(patterns).toEqual([RULES[1], RULES[2], RULES[7]]);
+    expect(patterns).toEqual([RULES[2], RULES[7], RULES[9]]);
+  });
+
+  it("keeps a pattern scoped to a query as a pattern", () => {
+    const { exact, patterns } = compileRedirects([{ from: "/p/:id?cc=1", to: "/q/:id" }]);
+    expect(exact.size).toBe(0);
+    expect(patterns).toHaveLength(1);
   });
 
   it("leaves out a rule that redirects to itself, so a later one for the path wins", () => {

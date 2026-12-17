@@ -17,9 +17,11 @@
  * the published `Redirects` block is stored under, which the worker reads
  * from the release index without fetching the block.
  *
- * Only exact path-only rules become keys. Rules with a `:param` or `*`
- * segment, or scoped to a query (`/x?map=ft`), go into `patterns`, a short
- * ordered list the worker keeps in memory and matches with `matchRoute`.
+ * Exact rules become keys: a path-only one under its path (`/x`), one
+ * scoped to a query under its path and query as written (`/x?map=ft`, which
+ * `matchRoute` compares to the request's query string as is). Rules with a
+ * `:param` or `*` segment go into `patterns`, a short ordered list the
+ * worker keeps in memory and matches with `matchRoute`.
  */
 
 import { matchRoute, type Redirect } from "@decocms/blocks";
@@ -86,6 +88,26 @@ export function pathKey(pathname: string): string {
   return `/${pathname.split("/").filter(Boolean).map(safeDecode).join("/")}`;
 }
 
+/** `from` split at its first `?` and `#`, as `matchRoute` splits it. */
+function splitFrom(ref: string): { path: string; query: string; hash: string } {
+  const hashAt = ref.indexOf("#") === -1 ? ref.length : ref.indexOf("#");
+  const q = ref.indexOf("?");
+  const queryAt = q === -1 || q > hashAt ? hashAt : q;
+  return {
+    path: ref.slice(0, queryAt),
+    query: ref.slice(queryAt + 1, hashAt),
+    hash: ref.slice(hashAt),
+  };
+}
+
+/**
+ * The key of a lookup: the path's key, plus `?<query>` as written when the
+ * rule is scoped to one (the request's raw query string, without its `?`).
+ */
+export function lookupKey(pathname: string, query = ""): string {
+  return query ? `${pathKey(pathname)}?${query}` : pathKey(pathname);
+}
+
 const STATUSES = new Set([301, 302, 307, 308]);
 
 /** A rule's fields in either saved shape (flat, or v7's `{ redirect: {...} }`), or `null`. */
@@ -125,14 +147,11 @@ export function compileRedirects(rules: readonly unknown[]): CompiledRedirects {
     const stored = storedOf(rule);
     if (stored === null) continue;
     const from = stored.from;
-    const queryAt = from.search(/[?#]/);
-    const path = queryAt === -1 ? from : from.slice(0, queryAt);
+    const { path, query, hash } = splitFrom(from);
     const segments = path.split("/").filter(Boolean);
     const isPattern =
-      queryAt !== -1 ||
-      !from.startsWith("/") ||
-      segments.some((s) => s === "*" || s.startsWith(":"));
-    const key = pathKey(path);
+      hash !== "" || !from.startsWith("/") || segments.some((s) => s === "*" || s.startsWith(":"));
+    const key = lookupKey(path, query);
     if (
       isPattern ||
       utf8.encode(redirectSetKey("0".repeat(SET_HASH_LENGTH), key)).length > KV_KEY_MAX_BYTES
