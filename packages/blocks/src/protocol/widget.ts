@@ -1,0 +1,110 @@
+/**
+ * Site widgets: a field's own editor, written by the site and shown by the
+ * deco Editor in an iframe on the site's origin, above the field's default
+ * form. Browser-safe, no dependencies; types plus a few constants, shared by
+ * the site's side (`WidgetHost` in `@decocms/blocks/widget`) and the editor,
+ * which keeps its own copy of the same values.
+ *
+ * 1. A type or a field says `@widget <name>` in its JSDoc; `deco schema` puts
+ *    `"widget": "<name>"` on its schema node. The editor honours it on a
+ *    field only (a section's own props get none), and ignores a name that
+ *    doesn't match {@link WIDGET_NAME_PATTERN}: the default form only.
+ * 2. The editor frames `${previewOrigin}${WIDGET_PATH_PREFIX}${name}` (the
+ *    preview URL's origin alone), a page of the site's own app that renders
+ *    `WidgetHost`, served `no-store`, `noindex`, with the `frame-ancestors`
+ *    the site's pages carry.
+ * 3. Framed, the widget posts `ready` to the editor's origin; the editor
+ *    answers `init` with the field's value, its schema, the locale and
+ *    whether it may edit, and again whenever the value changes from outside
+ *    the widget. The widget posts `change` with the field's whole new value,
+ *    `resize` with its content's height in CSS px, and `error` when it can't
+ *    serve (an unknown name).
+ *
+ * Trust, on both sides: exact origins, and the window the message came from.
+ * The widget accepts a message only from `window.parent` at exactly one of
+ * the trusted origins it was given (the binding's `studioOrigins()`), and
+ * after the first `init` talks to that origin alone. The editor accepts a
+ * message only from the iframe's window at the iframe URL's origin, checks
+ * every message's shape, and checks a `change` against the field's schema
+ * before saving it. Only JSON crosses: the editor never runs site code.
+ */
+
+/** The protocol's version, on `ready` and `init`. */
+export const WIDGET_PROTOCOL_VERSION = 1;
+
+/** Where a site serves its widgets: `${WIDGET_PATH_PREFIX}<name>`, one path segment. */
+export const WIDGET_PATH_PREFIX = "/deco/widgets/";
+
+/** A valid widget name: lower-case letters, digits and `-`, 1 to 64 characters, not starting with `-`. */
+export const WIDGET_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** The protocol's message types. */
+export const WIDGET_MESSAGE = Object.freeze({
+  /** widget → editor */
+  ready: "deco:widget:ready",
+  /** editor → widget */
+  init: "deco:widget:init",
+  /** widget → editor */
+  change: "deco:widget:change",
+  /** widget → editor */
+  resize: "deco:widget:resize",
+  /** widget → editor */
+  error: "deco:widget:error",
+} as const);
+
+/** Widget → editor: the widget is listening; answer with `init`. */
+export interface WidgetReadyMessage {
+  type: "deco:widget:ready";
+  version: typeof WIDGET_PROTOCOL_VERSION;
+  /** The widget's name, from the route. */
+  name: string;
+}
+
+/**
+ * Editor → widget: the field's value and what the widget needs to show it.
+ * Sent after `ready`, and again whenever the field's value changes from
+ * outside the widget; the widget replaces its value each time.
+ */
+export interface WidgetInitMessage {
+  type: "deco:widget:init";
+  version: typeof WIDGET_PROTOCOL_VERSION;
+  /** The field's current value (`undefined` when it has none). */
+  value: unknown;
+  /**
+   * The field's schema as the editor resolved it (it may hold the editor's own
+   * types, such as `block-ref` or `inline-union`), not the raw JSON Schema.
+   */
+  schema: unknown;
+  /** The editor's locale (`pt-BR`, `en`). */
+  locale: string;
+  /** The editor won't save changes: the widget should show the value without editing it. */
+  readOnly: boolean;
+}
+
+/** Widget → editor: the field's whole new value. */
+export interface WidgetChangeMessage {
+  type: "deco:widget:change";
+  value: unknown;
+}
+
+/** Widget → editor: the widget's content height, in CSS px. */
+export interface WidgetResizeMessage {
+  type: "deco:widget:resize";
+  height: number;
+}
+
+/** Widget → editor: the widget can't serve (an unknown name); the editor shows the default form only. */
+export interface WidgetErrorMessage {
+  type: "deco:widget:error";
+  message: string;
+}
+
+/** What a widget posts to the editor. */
+export type WidgetToEditorMessage =
+  | WidgetReadyMessage
+  | WidgetChangeMessage
+  | WidgetResizeMessage
+  | WidgetErrorMessage;
+
+/** What the editor posts to a widget. */
+export type EditorToWidgetMessage = WidgetInitMessage;

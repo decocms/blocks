@@ -18,6 +18,10 @@
  * context a Studio module gets are here too (`./channel.ts`):
  * the page's bootstrap is `StudioChannel` in `@decocms/blocks/preview`.
  *
+ * The site widgets' messages (`deco:widget:ready`, `deco:widget:init`, ...),
+ * their path and the name rule are here too (`./widget.ts`): the site's side
+ * is `WidgetHost` in `@decocms/blocks/widget`.
+ *
  * `blockMeta`/`indexEntry` compute a hosted revision index's entries (the
  * SDK's own browser-safe module, shared with Studio and the CLI);
  * `META_VERSION` is the `metaVersion` an index they computed carries, and
@@ -79,3 +83,16 @@ export * from "./errors.ts";
 export * from "./keys.ts";
 export * from "./storage.ts";
 export * from "./types.ts";
+export {
+  type EditorToWidgetMessage,
+  WIDGET_MESSAGE,
+  WIDGET_NAME_PATTERN,
+  WIDGET_PATH_PREFIX,
+  WIDGET_PROTOCOL_VERSION,
+  type WidgetChangeMessage,
+  type WidgetErrorMessage,
+  type WidgetInitMessage,
+  type WidgetReadyMessage,
+  type WidgetResizeMessage,
+  type WidgetToEditorMessage,
+} from "./widget.ts";

@@ -757,6 +757,52 @@ export const banner = (props: Props) => ({ component: "banner", props });`,
   }, 30_000);
 });
 
+describe("@widget (site widgets)", () => {
+  it("passes the name through on a field and on an interface, as `widget`", async () => {
+    const definitions = await barDefinitions(`
+/** @widget hotspots */
+export interface HotspotBanner {
+  image: string;
+  pins: { x: number; y: number; product: string }[];
+}
+export interface Props {
+  banner: HotspotBanner;
+  /** @widget hotspots */
+  pins?: { x: number; y: number }[];
+  /**
+   * @title Focus
+   * @widget image-focus
+   */
+  focus: { x: number; y: number };
+}`);
+    const props = definitions[`${b64("bar")}@Props`];
+    // A field's tag: on the field's own schema, which keeps its type, so the default form still edits it.
+    expect(props.properties.pins).toEqual({
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          x: { type: "number", title: "X" },
+          y: { type: "number", title: "Y" },
+        },
+        required: ["x", "y"],
+      },
+      nullable: true,
+      widget: "hotspots",
+      title: "Pins",
+    });
+    expect(props.properties.focus).toMatchObject({
+      type: "object",
+      title: "Focus",
+      widget: "image-focus",
+    });
+    // An interface's tag: on its schema, so on every field of that type.
+    const banner = props.properties.banner;
+    expect(banner).toMatchObject({ type: "object", widget: "hotspots", title: "Banner" });
+    expect(Object.keys(banner.properties)).toEqual(["image", "pins"]);
+  }, 30_000);
+});
+
 describe("imported maps", () => {
   it("follows a spread app map, the later key winning", async () => {
     const fixture = createFixture({

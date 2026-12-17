@@ -119,6 +119,8 @@ export const V8_API: Record<string, ReadonlySet<string> | "*"> = {
     "StudioPage",
     "StudioPageInfo",
   ]),
+  // Site widgets: v7 had none.
+  "@decocms/blocks/widget": "*",
   // The v8 bindings. Subpaths v7 never had are whole; the rest list v8's names.
   // The draft names and Studio's origins live in each binding's root, not in @decocms/blocks.
   "@decocms/tanstack": new Set([
