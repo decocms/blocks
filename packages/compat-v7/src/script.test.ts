@@ -7,6 +7,18 @@ import { inlineScript, useScript, useScriptAsDataURI } from "./script";
 type Fn = (...args: any[]) => void;
 const evaluate = (source: string): Fn => new Function(`return (${source});`)();
 
+// v7's output with the one change: the JSON of the arguments written with
+// `<`, U+2028 and U+2029 as `\u` escapes (the function part is v7's bytes).
+const escapeJson = (json: string) =>
+  json.replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const v7UseScript = (fn: Fn, ...args: unknown[]) => {
+  const v7Out = v7.useScript(fn, ...args);
+  const json = args.map((a) => JSON.stringify(a)).join(",");
+  return `${v7Out.slice(0, v7Out.length - json.length - 1)}${escapeJson(json)})`;
+};
+const v7UseScriptAsDataURI = (fn: Fn, ...args: unknown[]) =>
+  `data:text/javascript;charset=utf-8,${encodeURIComponent(v7UseScript(fn, ...args))}`;
+
 // Hand-written shapes: comments, strings and regexes that a careless
 // minifier would break, every function syntax, and odd whitespace.
 const SHAPES: string[] = [
@@ -84,8 +96,8 @@ describe("the script helpers are v7's", () => {
     for (const source of SHAPES) {
       const fn = evaluate(source);
       for (const args of [[], ["el-1"], [1, { a: [2] }], ["</script>", null]]) {
-        expect(useScript(fn, ...args)).toBe(v7.useScript(fn, ...args));
-        expect(useScriptAsDataURI(fn, ...args)).toBe(v7.useScriptAsDataURI(fn, ...args));
+        expect(useScript(fn, ...args)).toBe(v7UseScript(fn, ...args));
+        expect(useScriptAsDataURI(fn, ...args)).toBe(v7UseScriptAsDataURI(fn, ...args));
       }
     }
     expect(useScript(evaluate(SHAPES[1]), "x", 2)).toBe(
@@ -101,16 +113,38 @@ describe("the script helpers are v7's", () => {
       made.push(fn);
       const args = Array.from({ length: Math.floor(r() * 4) }, () => pick(r, VALUES));
       const ours = useScript(fn, ...args);
-      if (ours !== v7.useScript(fn, ...args)) {
+      if (ours !== v7UseScript(fn, ...args)) {
         expect([fn.toString(), args, ours]).toEqual([
           fn.toString(),
           args,
-          v7.useScript(fn, ...args),
+          v7UseScript(fn, ...args),
         ]);
       }
       if (i % 10 === 0)
-        expect(useScriptAsDataURI(fn, ...args)).toBe(v7.useScriptAsDataURI(fn, ...args));
+        expect(useScriptAsDataURI(fn, ...args)).toBe(v7UseScriptAsDataURI(fn, ...args));
     }
+  });
+
+  it("writes <, U+2028 and U+2029 in arguments as \\u escapes, keeping their values", () => {
+    const received: unknown[] = [];
+    (globalThis as { __got?: (...a: unknown[]) => void }).__got = (...a) => received.push(...a);
+    const args = [
+      "</script><p>text</p>",
+      "</SCRIPT >",
+      "<!--<script>",
+      "a\u2028b\u2029c",
+      { k: ["</script>"], "</script>": 1 },
+    ];
+    const code = useScript(
+      (...a: unknown[]) => {
+        (globalThis as { __got?: (...a: unknown[]) => void }).__got?.(...a);
+      },
+      ...args,
+    );
+    expect(code).not.toMatch(/<|\u2028|\u2029/);
+    new Function(code)();
+    expect(received).toEqual(args);
+    delete (globalThis as { __got?: unknown }).__got;
   });
 
   it("inlineScript returns v7's props", () => {
