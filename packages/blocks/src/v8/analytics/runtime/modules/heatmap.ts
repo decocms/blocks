@@ -43,6 +43,7 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
     top = 0,
     dh = 0,
     sd = 0,
+    sp = 0,
     am = 0;
   let roots: Map<string, number>,
     at: number[],
@@ -120,6 +121,9 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
       }
     }
     sd = Math.max(sd, dh ? Math.min(100, Math.round(((top + vh) * 100) / dh)) : 100);
+    // The same reach in pixels. `sd` is a share of a page that grows: on a list with "load more"
+    // the end of page one and the end of page two are both 100. Pixels keep them apart.
+    sp = Math.max(sp, Math.round(top + vh));
   };
   const poke = () => {
     const n = now();
@@ -168,7 +172,7 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
     cfg.hv = on ? vid : ""; // read by vitals, for the INP A/B by view
     t0 = last = input = now();
     dhAt = -1e4;
-    dh = sd = am = 0;
+    dh = sd = sp = am = 0;
     burst = 0;
     sent = "";
     notes = [];
@@ -210,6 +214,7 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
       vh,
       dh,
       sd,
+      sp,
       am: Math.round(am),
       at: a,
       s: [...roots.keys()].map((k) => k.slice(0, 120)),
