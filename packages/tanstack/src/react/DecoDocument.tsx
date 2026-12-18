@@ -18,6 +18,11 @@
  * - `StudioRefresh`: after a save, Studio shows the new content by rerunning
  *   the loaders (`router.invalidate()`), with React still attached, instead
  *   of replacing the document;
+ * - with `views` (the site's view registry), `EditHost` from
+ *   `@decocms/blocks/edit`: framed by one of the same origins, a section
+ *   whose view has an `Edit` is edited in place in the editor's preview (the
+ *   site renders each section through `EditableSection`); the page's
+ *   location comes from the router. Without `views`, nothing of it renders;
  * - v7's "." edit shortcut (`../studioShortcut.ts`: outside Studio's frame,
  *   "." opens the page in Studio's editor, with the page's `pathTemplate`
  *   from the route's loader data). v8 only: v7's framed handler
@@ -26,8 +31,10 @@
  *   "frame-busting" rewrite matches (Cypress's `modifyObstructiveCode`).
  *
  * A site that keeps its own document renders `DecoPreview` in its `<body>`
- * for the bridge, the badge and the draft they read.
+ * for the bridge, the badge and the draft they read (and, with `views`,
+ * editing in the preview).
  */
+import { EditHost } from "@decocms/blocks/edit";
 import { DraftBadge, StudioChannel } from "@decocms/blocks/preview";
 import { HeadContent, Outlet, ScriptOnce, Scripts, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -109,21 +116,38 @@ function studioPageOf(
   return undefined;
 }
 
+/** `EditHost` with the page's location as the router resolved it (each navigation posts `ready` again). */
+function EditInPreview({
+  views,
+  trustedOrigins,
+}: {
+  views: EditableViews;
+  trustedOrigins: readonly string[];
+}) {
+  const location = useRouterState({
+    select: (s) =>
+      s.resolvedLocation ? s.resolvedLocation.pathname + s.resolvedLocation.searchStr : undefined,
+  });
+  return <EditHost views={views} trustedOrigins={trustedOrigins} location={location} />;
+}
+
 /** The "." shortcut, with the page on screen, the Studio channel, and the badge for the request's draft. */
 function StudioPieces({
   site,
   editShortcut,
   nonce,
   studioOrigins: origins,
+  views,
   draft,
   draftUnavailable,
-}: Pick<DecoPreviewProps, "site" | "editShortcut" | "nonce" | "studioOrigins"> & {
+}: Pick<DecoPreviewProps, "site" | "editShortcut" | "nonce" | "studioOrigins" | "views"> & {
   draft: string | undefined;
   draftUnavailable?: boolean;
 }) {
   // Two primitives, so a navigation that keeps the page doesn't re-render the document.
   const pathTemplate = useRouterState({ select: (s) => studioPageOf(s.matches)?.pathTemplate });
   const pageId = useRouterState({ select: (s) => studioPageOf(s.matches)?.id });
+  const trusted = studioOrigins(origins);
   return (
     <>
       <StudioShortcut
@@ -132,12 +156,18 @@ function StudioPieces({
         page={{ pathTemplate, id: pageId }}
         nonce={nonce}
       />
-      <StudioChannel studioOrigins={studioOrigins(origins)} nonce={nonce} />
+      <StudioChannel studioOrigins={trusted} nonce={nonce} />
       <StudioRefresh />
+      {views && <EditInPreview views={views} trustedOrigins={trusted} />}
       <DraftBadge pointer={draft ?? null} unavailable={draftUnavailable} />
     </>
   );
 }
+
+/** A view registry: each section's block type to its entry, whose `Edit` (if any) edits it in place. */
+export type EditableViews = Readonly<
+  Record<string, { readonly default?: unknown; readonly Edit?: unknown } | undefined>
+>;
 
 export interface DecoPreviewProps {
   /** The site's name in Deco (the "." shortcut opens the page under it). */
@@ -158,15 +188,25 @@ export interface DecoPreviewProps {
    * the worker's `studioOrigins` too, so its CSP allows the same origins.
    */
   studioOrigins?: readonly string[];
+  /**
+   * The site's view registry (block type → `{ default, Edit? }`). With it,
+   * the page mounts `EditHost` from `@decocms/blocks/edit` (trusting the
+   * same Studio origins as the channel), and the deco Editor edits a section
+   * whose entry has an `Edit` (`defineEdit`) in place, in its preview. The
+   * site renders each section through `EditableSection`. Without it, nothing
+   * changes.
+   */
+  views?: EditableViews;
 }
 
 /**
  * What `DecoDocument` mounts for Studio and draft previews, for a site that
  * keeps its own document (a skip link before `<main>`, say): the request's
  * draft and CDN segment token published to the browser, the "." shortcut,
- * `StudioChannel` and `DraftBadge`. Render it once, in the `<body>`.
+ * `StudioChannel`, `DraftBadge` and, with `views`, `EditHost`. Render it
+ * once, in the `<body>`.
  */
-export function DecoPreview({ site, editShortcut, nonce, studioOrigins }: DecoPreviewProps) {
+export function DecoPreview({ site, editShortcut, nonce, studioOrigins, views }: DecoPreviewProps) {
   const values = pageValues();
   const publish = publishScript(values);
   return (
@@ -183,6 +223,7 @@ export function DecoPreview({ site, editShortcut, nonce, studioOrigins }: DecoPr
         editShortcut={editShortcut}
         nonce={nonce}
         studioOrigins={studioOrigins}
+        views={views}
         draft={values.draft}
         draftUnavailable={values.draftUnavailable}
       />
@@ -219,6 +260,15 @@ export interface DecoDocumentProps {
    * the worker's `studioOrigins` too, so its CSP allows the same origins.
    */
   studioOrigins?: readonly string[];
+  /**
+   * The site's view registry (block type → `{ default, Edit? }`). With it,
+   * the page mounts `EditHost` from `@decocms/blocks/edit` (trusting the
+   * same Studio origins as the channel), and the deco Editor edits a section
+   * whose entry has an `Edit` (`defineEdit`) in place, in its preview. The
+   * site renders each section through `EditableSection`. Without it, nothing
+   * changes.
+   */
+  views?: EditableViews;
   /** Rendered after the page (toasts, drawers, analytics). */
   children?: ReactNode;
 }
@@ -233,6 +283,7 @@ export function DecoDocument({
   editShortcut,
   nonce,
   studioOrigins,
+  views,
   children,
 }: DecoDocumentProps) {
   // Pages wait for this signal before running work that must follow hydration.
@@ -272,6 +323,7 @@ export function DecoDocument({
           editShortcut={editShortcut}
           nonce={nonce}
           studioOrigins={studioOrigins}
+          views={views}
           draft={values.draft}
           draftUnavailable={values.draftUnavailable}
         />

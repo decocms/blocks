@@ -7,6 +7,7 @@ export {
   type DecoDocumentProps,
   DecoPreview,
   type DecoPreviewProps,
+  type EditableViews,
   NavigationProgress,
   type NavigationProgressProps,
   StableOutlet,

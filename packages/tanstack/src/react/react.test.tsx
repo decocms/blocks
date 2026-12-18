@@ -135,6 +135,21 @@ describe("DecoDocument", () => {
     expect(html).toContain("data-shortcut");
   });
 
+  it("mounts EditHost, trusting the channel's origins, only when it gets the site's views", async () => {
+    const env = process.env.DECO_STUDIO_ORIGIN;
+    process.env.DECO_STUDIO_ORIGIN = "https://studio.example.com";
+    try {
+      expect(await render({})).not.toContain("data-deco-edit-host");
+      const html = await render({}, { views: { hero: { default: () => null, Edit: () => null } } });
+      expect(html).toContain(
+        '<span hidden="" data-deco-edit-host="" data-trusted-origins="[&quot;https://studio.example.com&quot;]"></span>',
+      );
+    } finally {
+      if (env === undefined) delete process.env.DECO_STUDIO_ORIGIN;
+      else process.env.DECO_STUDIO_ORIGIN = env;
+    }
+  });
+
   it("turns the edit shortcut off only when told to", async () => {
     // The shortcut's own script mentions the attribute, so look at its tag only.
     const bridgeTag = (html: string) =>
