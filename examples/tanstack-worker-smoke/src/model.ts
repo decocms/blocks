@@ -1,6 +1,13 @@
 import type { Block, Route, Seo } from "@decocms/blocks";
 
-export interface PromoBannerProps { title: string; href: string; }
+/** @titleBy label */
+export interface PromoPerk { label: string; }
+export interface PromoBannerProps {
+  title: string;
+  href: string;
+  /** @title Perks */
+  perks?: PromoPerk[];
+}
 export interface ProductHeroProps { name: string; price: number; currency: string; image: string; }
 
 /** A pin on the banner's image: where it sits, in % of the image's width and height. */
