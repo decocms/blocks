@@ -45,6 +45,7 @@ import {
 } from "../protocol/widget.ts";
 import { exactOrigins } from "../v8/preview/origins.ts";
 import type { WidgetDefinition } from "./define.ts";
+import { acceptsMessage, assetUrl, isFramed, newRequestId, readyTargets } from "./trust.ts";
 
 export interface WidgetHostProps {
   /** The widget's name: the route's last segment (`/deco/widgets/<name>`). */
@@ -96,54 +97,12 @@ function isAsset(data: unknown): data is WidgetAssetMessage {
   );
 }
 
-const URL_BASE = "https://widget.invalid";
-
-/**
- * The `asset` answer's URL as the widget may use it: an absolute http(s) URL,
- * or a root-relative path (`/assets/a.png`) that stays on the page's origin
- * (not `//host`, nor `/\host` and the like, which the URL parser reads as
- * another host). Anything else (empty, `javascript:`, `data:`, a path without
- * the leading `/`) is `null`.
- */
-function assetUrl(url: string | null): string | null {
-  if (!url) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(url, URL_BASE);
-  } catch {
-    return null;
-  }
-  if (url.startsWith("/")) return parsed.origin === URL_BASE ? url : null;
-  return /^https?:\/\//i.test(url) ? url : null;
-}
-
 /** A malformed `capabilities` counts as none: the init itself still renders the widget. */
 function canPickAsset(message: WidgetInitMessage): boolean {
   return (
     Array.isArray(message.capabilities) &&
     message.capabilities.includes(WIDGET_CAPABILITY.pickAsset)
   );
-}
-
-let requestCount = 0;
-
-/** Unique within the page and across remounts, so a late answer can't settle a newer request. */
-function newRequestId(): string {
-  requestCount += 1;
-  return `${requestCount.toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
-
-/**
- * Where `ready` goes: the parent's origin alone where the browser names it
- * (only when trusted), else each trusted origin (the browser delivers it only
- * to a parent at one of them).
- */
-function readyTargets(trusted: readonly string[]): readonly string[] {
-  const ancestors = window.location.ancestorOrigins;
-  if (ancestors && ancestors.length > 0) {
-    return trusted.includes(ancestors[0]) ? [ancestors[0]] : [];
-  }
-  return trusted;
 }
 
 function post(origin: string, message: WidgetToEditorMessage): void {
@@ -166,7 +125,7 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
   useEffect(() => {
     const parent = window.parent;
     const trusted: string[] = JSON.parse(origins);
-    const targets = parent === window ? [] : readyTargets(trusted);
+    const targets = readyTargets(trusted, isFramed(), window.location.ancestorOrigins);
     if (targets.length === 0) {
       setState({ phase: "outside" });
       return;
@@ -187,8 +146,7 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
     };
     let bound: string | null = null;
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== parent || !trusted.includes(event.origin)) return;
-      if (bound !== null && event.origin !== bound) return;
+      if (!acceptsMessage(event, parent, trusted, bound)) return;
       if (isAsset(event.data)) {
         requests.get(event.data.requestId)?.(assetUrl(event.data.url));
         return;

@@ -111,6 +111,13 @@ try {
     first.headers.getSetCookie().join(" | "),
   );
   check("the visitor reaches the page's A/B test (promo-copy, 100%)", body.includes("Free shipping on every order"));
+  check(
+    "each section renders in its <section data-manifest-key>, as its view: no edit controls outside the editor",
+    body.includes('<section data-manifest-key="promo-banner">') &&
+      body.includes('<section data-manifest-key="product-hero">') &&
+      !body.includes("data-deco-edit-root"),
+  );
+  check("the document mounts the edit host (it answers only a trusted editor's frame)", body.includes("data-deco-edit-host"));
   const returning = await get("/summer-shirt/p", { headers: { cookie: (visitorCookie ?? "").split(";")[0] } });
   await returning.text();
   check("a returning visitor gets no new cookie", visitorCookies(returning).length === 0, returning.headers.getSetCookie().join(" | "));
