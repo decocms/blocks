@@ -23,6 +23,8 @@ import { anchorHash } from "../../shared/anchor.ts";
 import { heatCore } from "./heat-core.ts";
 
 export const VIEW_PROTOCOL = 1;
+/** Optional messages this build understands, announced in `ready` so the parent offers only those. */
+export const FEATURES = ["interact"];
 export const ALLOWED_PARENT =
   /^(https:\/\/([a-z0-9-]+\.)*decocms\.com|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/;
 export const ALLOWED_OPENER =
@@ -81,6 +83,7 @@ export function startView(win: Window = window) {
   dialog, [role=dialog], [aria-modal=true] { display: none !important; }
   *, *::before, *::after { animation-duration: 0s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition: none !important; }
   html { cursor: crosshair; }
+  html.__hm-live { cursor: auto; }
   .__hm { position: absolute; left: 0; top: 0; z-index: 2147483000; pointer-events: none; overflow: hidden; }
   .__heat, .__wash { position: absolute; left: 0; top: 0; display: none; opacity: var(--op, .85); }
   .__wash { width: 100%; height: 100%; mix-blend-mode: multiply; }
@@ -90,6 +93,9 @@ export function startView(win: Window = window) {
     color: #fff; background: rgba(17,20,24,.88); padding: 6px 9px; border-radius: 999px; white-space: nowrap; }
   .__line.__fold { border-top-color: #fff; box-shadow: 0 0 0 1px rgba(17,20,24,.5); }
   .__line.__fold span { left: 12px; right: auto; background: #fff; color: #111418; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  .__line.__end { border-top-style: solid; border-top-color: rgba(17,20,24,.5); }
+  .__line.__end span { left: 12px; right: auto; background: rgba(17,20,24,.7); }
+  .__past { position: absolute; left: 0; right: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(17,20,24,.06) 0 10px, rgba(17,20,24,.12) 10px 20px); }
   .__zone { position: absolute; box-sizing: border-box; border: 1.5px dashed rgba(17,20,24,.38); border-radius: 6px; }
   .__zone span { position: absolute; right: 8px; top: 8px; font: 600 11.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff;
     background: rgba(17,20,24,.78); padding: 5px 9px; border-radius: 999px; white-space: nowrap; }
@@ -122,6 +128,13 @@ export function startView(win: Window = window) {
     want = new Set<string>();
   let docW = 0,
     docH = 0;
+  /** Interact: clicks reach the page, so "load more" works. `baseH` is the document height when
+   *  it began: scroll and attention were measured against pages of about that length, so they stay
+   *  painted over it, and whatever the page loads past it is marked as unmeasured, not stretched. */
+  let live = false,
+    baseH = 0;
+  /** The height scroll reach and attention are drawn over. */
+  const measuredH = () => (live && baseH && baseH < docH ? baseH : docH);
   let blocks: { key: string; y: number; h: number }[] = [];
 
   /** Hash every element of the live page: any element can be an anchor (a click on plain text
@@ -199,6 +212,14 @@ export function startView(win: Window = window) {
     marks.appendChild(d);
   }
   function bands(values: ArrayLike<number>, ramp: string) {
+    const mh = measuredH();
+    wash.style.height = `${mh}px`;
+    if (mh < docH) {
+      const past = mk("__past");
+      past.style.top = `${mh}px`;
+      marks.appendChild(past);
+      line(mh, "Fim da página medida: o que carregou abaixo não tem dados", "end");
+    }
     const stops: string[] = [];
     for (let i = 0; i < values.length; i++) {
       stops.push(
@@ -296,11 +317,12 @@ export function startView(win: Window = window) {
         Array.from({ length: 100 }, (_, i) => reach[i]),
         ramp,
       );
+      const mh = measuredH();
       if (d.avgFold)
-        line((d.avgFold / 100) * docH, `Dobra média, ${Math.round(d.avgFold)}% da página`, "fold");
+        line((d.avgFold / 100) * mh, `Dobra média, ${Math.round(d.avgFold)}% da página`, "fold");
       for (const s of [0.75, 0.5, 0.25]) {
         const at = H.depthAtReach(reach, s);
-        if (at < 100) line((at / 100) * docH, `${Math.round(s * 100)}% chegaram até aqui`, "reach");
+        if (at < 100) line((at / 100) * mh, `${Math.round(s * 100)}% chegaram até aqui`, "reach");
       }
     } else if (d.mode === "attention") {
       const b = H.attentionBands((d.attention ?? []).map((r) => [n(r.band), n(r.ds)]));
@@ -333,8 +355,8 @@ export function startView(win: Window = window) {
             clicks: clicksBy.get(key) ?? 0,
             reach: s
               ? n(s.reach_pct) / 100
-              : d.depth?.length
-                ? reach[Math.min(100, Math.floor((b.y / docH) * 100))]
+              : d.depth?.length && b.y < measuredH()
+                ? reach[Math.min(100, Math.floor((b.y / measuredH()) * 100))]
                 : null,
             seconds: s ? n(s.avg_s) : null,
           },
@@ -483,6 +505,9 @@ export function startView(win: Window = window) {
   });
 
   // ---- hover and select: the page is a picture, nothing navigates -----------------------------
+  // Unless the parent turned on interact: then clicks act on the page (a "load more", a tab, a
+  // carousel), but never take it to another document. A page without `dq_view=1` would run the
+  // collector and count the person looking at the heatmap as a visitor. Forms stay blocked too.
   let mraf = 0;
   doc.addEventListener(
     "mousemove",
@@ -492,12 +517,18 @@ export function startView(win: Window = window) {
         mraf = 0;
         const y = ev.clientY + win.scrollY;
         if (data!.mode === "scroll" || data!.mode === "attention") {
+          const mh = measuredH();
+          // Past the measured page there is no reach to report.
+          if (y > mh) {
+            post({ t: "hover", key: null, x: ev.clientX, y: ev.clientY });
+            return;
+          }
           post({
             t: "hover",
             key: null,
             x: ev.clientX,
             y: ev.clientY,
-            pct: docH ? Math.min(1, y / docH) : 0,
+            pct: mh ? Math.min(1, y / mh) : 0,
           });
           return;
         }
@@ -533,11 +564,25 @@ export function startView(win: Window = window) {
     ev.preventDefault();
     ev.stopPropagation();
   };
+  /** A click that would load another document: a link to another page, or one opening a tab. */
+  const leaves = (ev: Event) => {
+    const a = (ev.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+    if (!a) return false;
+    if (a.target && a.target !== "_self") return true;
+    try {
+      const u = new URL(a.href, doc.baseURI),
+        here = win.location;
+      return u.origin !== here.origin || u.pathname !== here.pathname || u.search !== here.search;
+    } catch {
+      return true;
+    }
+  };
   doc.addEventListener(
     "click",
     (ev) => {
+      if (live && !leaves(ev)) return;
       block(ev);
-      if (hoverKey) post({ t: "select", key: hoverKey });
+      if (!live && hoverKey) post({ t: "select", key: hoverKey });
     },
     true,
   );
@@ -560,6 +605,7 @@ export function startView(win: Window = window) {
         width: root.clientWidth,
         height: Math.max(doc.body.scrollHeight, root.scrollHeight),
         anchors: index.size,
+        features: FEATURES,
       });
       return;
     }
@@ -574,10 +620,18 @@ export function startView(win: Window = window) {
         width: root.clientWidth,
         height: docH,
         anchors: index.size,
+        features: FEATURES,
       });
     else if (m.t === "data" && m.d) {
       data = m.d as ViewData;
       want = new Set(data.elements.map((x) => `${x.root}|${dec(String(x.el))}`));
+      soon();
+    } else if (m.t === "interact") {
+      const on = m.on === true;
+      if (on === live) return;
+      live = on;
+      baseH = on ? Math.max(doc.body.scrollHeight, root.scrollHeight) : 0;
+      root.classList.toggle("__hm-live", on);
       soon();
     } else if (m.t === "highlight") {
       active = typeof m.key === "string" ? m.key : null;
