@@ -78,6 +78,11 @@
 			"source": "./src/v8/cli/index.ts",
 			"default": "./dist/v8/cli/index.js"
 		},
+		"./edit": {
+			"types": "./dist/edit/index.d.ts",
+			"source": "./src/edit/index.ts",
+			"default": "./dist/edit/index.js"
+		},
 		"./experiments": {
 			"types": "./dist/v8/experiments.d.ts",
 			"source": "./src/v8/experiments.ts",
