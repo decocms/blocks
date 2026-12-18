@@ -19,6 +19,17 @@ export function shouldSkip(w: typeof globalThis & Record<string, any>): string |
 
   if (isLocal(w) && !w.__dq?.dev) return "local";
 
+  // A page that heatmap view mode navigated to: a script behind a click Studio let through set
+  // `location.href`, so the URL lost `dq_view=1`. Still the person reading the heatmap, not a
+  // visitor. View mode sets the flag after its handshake; framed or opened is checked so a tab
+  // the reader later uses on their own is not silenced forever.
+  try {
+    if ((w.top !== w.self || w.opener) && w.sessionStorage?.getItem("__dq_view") === "1")
+      return "view";
+  } catch {
+    /* storage blocked: then nothing could have set it either */
+  }
+
   return null;
 }
 
