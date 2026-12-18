@@ -5,6 +5,7 @@
  * the browser, inside `WidgetHost`.
  */
 import type { ReactNode } from "react";
+import type { WidgetAssetKind } from "../protocol/widget.ts";
 
 /** What `WidgetHost` passes a widget's component. */
 export interface WidgetProps<T> {
@@ -22,6 +23,27 @@ export interface WidgetProps<T> {
   locale: string;
   /** The editor won't save changes: show the value without editing it. */
   readOnly: boolean;
+  /**
+   * Opens the editor's own asset picker (its library, upload and drop),
+   * filtered by `accept`, and resolves to the chosen asset's URL as the
+   * editor's image or file field would store it: an absolute http(s) URL or
+   * a root-relative path (`/assets/…`). `null` covers every other outcome:
+   * the user cancelled, the editor refused (no user gesture, a picker already
+   * open) or failed, or the answer wasn't a usable URL.
+   *
+   * It resolves `null` at once when the editor can't pick assets (an older
+   * one) or the field is read-only, and an open request resolves `null` as
+   * soon as `signal` aborts, the editor turns read-only or the widget
+   * unmounts (a late answer is then ignored). Otherwise it resolves when the
+   * editor answers, which can take as long as the user's upload: there is no
+   * timeout.
+   *
+   * Call it from a click. After the `await`, build the new value from the
+   * latest `value` (keep it in a ref), not the one the click rendered: the
+   * editor may have sent a newer one while the picker was open. The widget
+   * never uploads; to keep the URL, put it in the value with `onChange`.
+   */
+  pickAsset(options: { accept: WidgetAssetKind; signal?: AbortSignal }): Promise<string | null>;
 }
 
 /** A site widget, made with {@link defineWidget}. */

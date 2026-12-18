@@ -115,23 +115,31 @@ For what an image field's `@description` should say about sizes, see the
 
 When no built-in widget fits a field (pins on an image, a focal point, a
 seat map), the site can write its own: a React component, served by the site
-on its own origin, that the deco Editor shows in an iframe above the field's
-default form. The editor runs no site code. The widget page and the editor
-exchange only the field's JSON value (`@decocms/blocks/widget`; the messages
-are `WIDGET_MESSAGE` in `@decocms/blocks/protocol`).
+on its own origin, that the deco Editor shows in an iframe **in place of** the
+field's default form. The editor runs no site code. The widget page and the
+editor exchange only the field's JSON value (`@decocms/blocks/widget`; the
+messages are `WIDGET_MESSAGE` in `@decocms/blocks/protocol`).
 
 Reach for one only when clicking through the default form is the real
 problem. A widget is code to keep working; a `@title` and a `@titleBy` are not.
 
-### Keep the type a plain data type
+### The widget replaces the form
 
-The default form stays under the widget and is the fallback: the editor shows
-it alone when it has no preview origin, when the widget page doesn't say it
-is ready within 8 seconds of the iframe's `load` or reports an error, and in
-JSON mode. Agents and the
-`deco` CLI edit the same value without the widget. So the type is ordinary
-data (`{ x: number; y: number }[]`), every field has a `@title`, and nothing
-in it only makes sense to the widget.
+While the widget loads and works, the editor shows only the widget: the
+field's form is not rendered. So the widget must edit **every** field the
+content needs (the image, each pin's product, removing a pin), not only the
+part that needs a custom UI. A field the widget doesn't show can't be edited
+in the editor, except in JSON mode.
+
+This changed after 8.31.0, which showed the form under the widget. A widget
+written then that edits only part of its value must now edit all of it.
+
+The default form is the fallback: the editor shows it instead when it has no
+preview origin, when the widget page doesn't say it is ready within 8 seconds
+of the iframe's `load` or reports an error, and in JSON mode. Agents and the
+`deco` CLI edit the same value without the widget. So keep the type ordinary
+data (`{ x: number; y: number }[]`), every field with a `@title`, and nothing
+in it that only makes sense to the widget.
 
 ### Mark the type
 
@@ -181,41 +189,89 @@ Run `deco schema`, then `deco schema push` so the editor gets the new schema.
 ### Write the widget
 
 `defineWidget` takes a component that gets `value` (`undefined` while the field
-is empty), `onChange`, `schema`, `locale` and `readOnly`. List each widget under
-its name.
+is empty), `onChange`, `pickAsset`, `schema`, `locale` and `readOnly`. List each
+widget under its name.
 
 ```tsx
 // src/widgets.tsx
 import { defineWidget } from "@decocms/blocks/widget";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { HotspotBanner } from "./sections/HotspotBanner";
 
-const hotspots = defineWidget<HotspotBanner>(({ value, onChange, readOnly }) => {
-  if (!value?.image) return <p>Choose the image below, then click it to add pins.</p>;
-  const pins = value.pins ?? [];
+const hotspots = defineWidget<HotspotBanner>(({ value, onChange, readOnly, pickAsset }) => {
+  // Read after an await: an `init` may replace `value` while the picker is open.
+  const latest = useRef(value);
+  latest.current = value;
+  const [picking, setPicking] = useState(false);
+  const chooser = useRef<HTMLButtonElement>(null);
+  const image = value?.image ?? "";
+  const pins = value?.pins ?? [];
+  const save = (next: Partial<HotspotBanner>) => {
+    const current = latest.current;
+    onChange({ ...current, image: current?.image ?? "", pins: current?.pins ?? [], ...next });
+  };
   const percent = (offset: number, size: number) => Math.round((offset / size) * 1000) / 10;
   return (
-    <button
-      type="button"
-      disabled={readOnly}
-      aria-label="Add a pin where you click"
-      style={{ position: "relative", display: "block", width: "100%", padding: 0, border: 0 }}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        const pin = {
-          x: percent(event.clientX - box.left, box.width),
-          y: percent(event.clientY - box.top, box.height),
-          product: "",
-        };
-        onChange({ ...value, pins: [...pins, pin] });
-      }}
-    >
-      <img src={value.image} alt="" style={{ display: "block", width: "100%" }} />
-      {pins.map((pin, index) => (
-        <span key={index} style={{ position: "absolute", left: `${pin.x}%`, top: `${pin.y}%` }}>
-          {index + 1}
-        </span>
-      ))}
-    </button>
+    <div>
+      <button
+        ref={chooser}
+        type="button"
+        disabled={readOnly || picking}
+        onClick={async () => {
+          setPicking(true);
+          const url = await pickAsset({ accept: "image" });
+          flushSync(() => setPicking(false)); // enabled before it takes focus back
+          chooser.current?.focus();
+          if (url) save({ image: url });
+        }}
+      >
+        {image ? "Change image" : "Choose image"}
+      </button>
+      {image && (
+        <button
+          type="button"
+          disabled={readOnly}
+          aria-label="Add a pin where you click"
+          style={{ position: "relative", display: "block", width: "100%", padding: 0, border: 0 }}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect();
+            const x = percent(event.clientX - box.left, box.width);
+            const y = percent(event.clientY - box.top, box.height);
+            save({ pins: [...pins, { x, y, product: "" }] });
+          }}
+        >
+          <img src={image} alt="" style={{ display: "block", width: "100%" }} />
+          {pins.map((pin, index) => (
+            <span key={index} style={{ position: "absolute", left: `${pin.x}%`, top: `${pin.y}%` }}>
+              {index + 1}
+            </span>
+          ))}
+        </button>
+      )}
+      <ol>
+        {pins.map((pin, index) => (
+          <li key={index}>
+            <input
+              aria-label={`Product of pin ${index + 1}`}
+              value={pin.product}
+              readOnly={readOnly}
+              onChange={(event) => {
+                const product = event.target.value;
+                save({ pins: pins.map((p, i) => (i === index ? { ...p, product } : p)) });
+              }}
+            />
+            <button
+              type="button"
+              disabled={readOnly}
+              onClick={() => save({ pins: pins.filter((_, i) => i !== index) })}
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 });
 
@@ -223,10 +279,10 @@ export const widgets = { hotspots };
 ```
 
 - `onChange` takes the field's **whole** value: spread the parts the widget
-  doesn't edit (`{ ...value, pins }`), or they are lost.
+  doesn't edit, or they are lost.
 - Send JSON only: no `Date`, function or class instance. The editor checks
   every value against the field's schema and drops one that doesn't fit.
-- A value the editor sends later (someone edited the form below) replaces the
+- A value the editor sends later (an edit in JSON mode, an undo) replaces the
   widget's. Keep no state that disagrees with `value`.
 - With `readOnly`, show the value and don't edit it (`onChange` sends nothing).
 - `schema` is the editor's resolved schema, which may hold the editor's own
@@ -234,14 +290,32 @@ export const widgets = { hotspots };
   wrote. Don't depend on its exact shape; the widget knows its type.
 - The iframe's height follows the widget's content; there is nothing to size.
 
+### Pick an image, video or file
+
+`pickAsset({ accept: "image" | "video" | "file", signal? })` opens the
+editor's own asset picker, the one its image and file fields use, with the
+library, upload and drop. It resolves to the chosen asset's URL as those
+fields store it (an absolute http(s) URL or a root-relative `/assets/...`
+path), or `null`. The widget never uploads or sees a credential; it keeps
+the URL with `onChange`.
+
+- `null` means cancelled, refused or failed: leave the value as it was.
+- It is `null` at once while the field is read-only or the editor predates
+  the feature, and when `signal` aborts or the widget unmounts. Otherwise it
+  waits for the editor, as long as an upload takes: there is no timeout.
+- Call it from a click: the editor refuses one without a user gesture, and
+  opens one picker at a time.
+- After the `await`, build the value from the latest `value` (the `latest`
+  ref), not the click's: the editor may have sent a newer one meanwhile.
+
 ### Mount the route
 
 The editor frames `<preview origin>/deco/widgets/<name>`. The page renders
 `WidgetHost` with the widgets and the binding's `studioOrigins()`, the exact
-editor origins it talks to (the Studio channel's list).
+editor origins it talks to.
 
 **TanStack Start**: `src/routes/deco/widgets/$name.tsx`. `createDecoWorker`
-lets `GET /deco/widgets/<name>` reach the app (no CMS redirect, `routes` or
+lets `GET /deco/widgets/<name>` reach the app (no redirect, `routes` or
 `pageCache`) with `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`
 and the `frame-ancestors` every page gets; any other `/deco/` path stays a 404.
 
@@ -289,13 +363,12 @@ export default async function Page({ params }: { params: Promise<{ name: string 
 }
 ```
 
-`draftProxy` passes the path to the page with no draft, visitor or
-assignments, and `noindex`; `force-dynamic` makes Next answer `private,
-no-store`. In a proxy of your own, `rewriteToDraftRoute` and
-`rewriteToAssignmentsRoute` leave the path alone; send the `noindex` yourself,
-for example a `next.config` `headers()` rule for `/deco/widgets/:name` with
-`X-Robots-Tag: noindex`. The page needs the same `frame-ancestors` as the
-others (`withStudioCsp` on every path).
+`draftProxy` passes the path on with no draft, visitor or assignments, and
+`noindex`; `force-dynamic` makes Next answer `private, no-store`. A proxy of
+your own: `rewriteToDraftRoute` and `rewriteToAssignmentsRoute` leave the path
+alone; send `X-Robots-Tag: noindex` yourself (a `next.config` `headers()` rule
+for `/deco/widgets/:name`). The page needs the others' `frame-ancestors`
+(`withStudioCsp` on every path).
 
 ### When it doesn't show
 
@@ -305,3 +378,5 @@ others (`withStudioCsp` on every path).
 | The editor shows the form and a notice, no widget | No route, a name that isn't in `widgets` (the page says so), the page blocked by `frame-ancestors`, or the schema not pushed |
 | No widget and no notice | `@widget` on a section's own `Props` (ignored: put the data in a field), or a name that breaks the name rule |
 | An edit in the widget isn't saved | The value doesn't fit the schema (the editor drops it), the field is read-only, or `onChange` got only part of the value |
+| A field can't be edited | The widget doesn't edit it: it replaces the form |
+| `pickAsset` always gives `null` | Not called from a click, read-only, another picker open, or an older editor |

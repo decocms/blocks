@@ -4,7 +4,7 @@
  * The site's side of a site widget (protocol: `src/protocol/widget.ts`,
  * exported for the editor from `@decocms/blocks/protocol`): the page a site
  * serves at `/deco/widgets/<name>` renders it, and the deco Editor frames that
- * page above the field's default form.
+ * page in place of the field's default form.
  *
  * It trusts the list of exact origins the binding passes (`studioOrigins()`),
  * as the Studio channel does. Framed (`window.parent !== window`), it posts
@@ -18,14 +18,28 @@
  * An unknown name posts `error`. Not framed, or framed by an origin it
  * doesn't trust: a line saying to open it in the deco Editor, nothing else.
  *
+ * `pickAsset` posts `pick-asset` with a new `requestId` only while the latest
+ * `init` lists the `pick-asset` capability and isn't read-only (else it
+ * resolves `null` at once: an older editor would never answer), and resolves
+ * on the `asset` with that id from the bound editor, with its `url` only when
+ * that is an absolute http(s) URL or a root-relative path (else `null`). A
+ * request still open resolves `null` when an `init` drops the capability or
+ * turns read-only, when its `signal` aborts, and when the host unmounts; its
+ * id is forgotten then, so a late answer settles nothing. There is no timeout:
+ * an upload in the editor's picker can take long.
+ *
  * Renders an empty root on the server and on the first client render: only
  * an effect can tell whether the page is framed.
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
+  WIDGET_ASSET_KINDS,
+  WIDGET_CAPABILITY,
   WIDGET_MESSAGE,
   WIDGET_NAME_PATTERN,
   WIDGET_PROTOCOL_VERSION,
+  type WidgetAssetKind,
+  type WidgetAssetMessage,
   type WidgetInitMessage,
   type WidgetToEditorMessage,
 } from "../protocol/widget.ts";
@@ -45,7 +59,10 @@ export interface WidgetHostProps {
   trustedOrigins: readonly string[];
 }
 
-type Field = Omit<WidgetInitMessage, "type" | "version">;
+type Field = Pick<WidgetInitMessage, "value" | "schema" | "locale" | "readOnly">;
+
+/** The bound editor as of its latest `init`, read when the widget calls `pickAsset`. */
+type Session = { origin: string; readOnly: boolean; pickAsset: boolean };
 
 type State =
   /** Server render, and the first client render. */
@@ -67,6 +84,53 @@ function isInit(data: unknown): data is WidgetInitMessage {
     typeof message.locale === "string" &&
     typeof message.readOnly === "boolean"
   );
+}
+
+function isAsset(data: unknown): data is WidgetAssetMessage {
+  if (typeof data !== "object" || data === null) return false;
+  const message = data as Record<string, unknown>;
+  return (
+    message.type === WIDGET_MESSAGE.asset &&
+    typeof message.requestId === "string" &&
+    (message.url === null || typeof message.url === "string")
+  );
+}
+
+const URL_BASE = "https://widget.invalid";
+
+/**
+ * The `asset` answer's URL as the widget may use it: an absolute http(s) URL,
+ * or a root-relative path (`/assets/a.png`) that stays on the page's origin
+ * (not `//host`, nor `/\host` and the like, which the URL parser reads as
+ * another host). Anything else (empty, `javascript:`, `data:`, a path without
+ * the leading `/`) is `null`.
+ */
+function assetUrl(url: string | null): string | null {
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url, URL_BASE);
+  } catch {
+    return null;
+  }
+  if (url.startsWith("/")) return parsed.origin === URL_BASE ? url : null;
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
+/** A malformed `capabilities` counts as none: the init itself still renders the widget. */
+function canPickAsset(message: WidgetInitMessage): boolean {
+  return (
+    Array.isArray(message.capabilities) &&
+    message.capabilities.includes(WIDGET_CAPABILITY.pickAsset)
+  );
+}
+
+let requestCount = 0;
+
+/** Unique within the page and across remounts, so a late answer can't settle a newer request. */
+function newRequestId(): string {
+  requestCount += 1;
+  return `${requestCount.toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 /**
@@ -95,6 +159,9 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
   const origins = JSON.stringify(exactOrigins(trustedOrigins));
   const [state, setState] = useState<State>({ phase: "starting" });
   const root = useRef<HTMLDivElement>(null);
+  const session = useRef<Session | null>(null);
+  /** Each open request's `settle`, which forgets the request and resolves its promise. */
+  const pending = useRef(new Map<string, (url: string | null) => void>());
 
   useEffect(() => {
     const parent = window.parent;
@@ -114,13 +181,24 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
       setState({ phase: "unknown" });
       return;
     }
+    const requests = pending.current;
+    const cancelRequests = () => {
+      for (const settle of [...requests.values()]) settle(null);
+    };
     let bound: string | null = null;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== parent || !trusted.includes(event.origin)) return;
       if (bound !== null && event.origin !== bound) return;
+      if (isAsset(event.data)) {
+        requests.get(event.data.requestId)?.(assetUrl(event.data.url));
+        return;
+      }
       if (!isInit(event.data)) return;
       bound = event.origin;
       const { value, schema, locale, readOnly } = event.data;
+      const pickAsset = canPickAsset(event.data);
+      session.current = { origin: bound, readOnly, pickAsset };
+      if (readOnly || !pickAsset) cancelRequests();
       setState({
         phase: "editing",
         origin: bound,
@@ -136,7 +214,11 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
         name,
       });
     }
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      session.current = null;
+      cancelRequests();
+    };
   }, [name, origins, known]);
 
   const editor = state.phase === "editing" ? state.origin : undefined;
@@ -155,6 +237,38 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
       setState((s) => (s.phase === "editing" ? { ...s, field: { ...s.field, value } } : s));
     },
     [editor, readOnly],
+  );
+
+  // Stable, and reads the session when called: an old closure still asks the current editor, or gets null.
+  const pickAsset = useCallback(
+    (options: { accept: WidgetAssetKind; signal?: AbortSignal }): Promise<string | null> => {
+      const editor = session.current;
+      const accept = options?.accept;
+      const signal = options?.signal;
+      if (
+        !editor ||
+        editor.readOnly ||
+        !editor.pickAsset ||
+        !WIDGET_ASSET_KINDS.includes(accept) ||
+        signal?.aborted
+      ) {
+        return Promise.resolve(null);
+      }
+      const requests = pending.current;
+      const requestId = newRequestId();
+      return new Promise((resolve) => {
+        const abort = () => settle(null);
+        const settle = (url: string | null) => {
+          requests.delete(requestId);
+          signal?.removeEventListener("abort", abort);
+          resolve(url);
+        };
+        requests.set(requestId, settle);
+        signal?.addEventListener("abort", abort, { once: true });
+        post(editor.origin, { type: WIDGET_MESSAGE.pickAsset, requestId, accept });
+      });
+    },
+    [],
   );
 
   useEffect(() => {
@@ -180,7 +294,7 @@ export function WidgetHost({ name, widgets, trustedOrigins }: WidgetHostProps): 
     content = <p>This site has no widget named "{name}".</p>;
   } else if (state.phase === "editing" && definition) {
     const Widget = definition.component;
-    content = <Widget key={name} {...state.field} onChange={onChange} />;
+    content = <Widget key={name} {...state.field} onChange={onChange} pickAsset={pickAsset} />;
   }
   // `flow-root`: the root's height includes its children's margins, so `resize` reports them.
   return (

@@ -6,8 +6,8 @@ export interface ProductHeroProps { name: string; price: number; currency: strin
 /** A pin on the banner's image: where it sits, in % of the image's width and height. */
 export interface HotspotPin { x: number; y: number; product: string; }
 
-// The image and its pins, edited together by the site's `hotspots` widget (src/widgets.tsx);
-// the default form below it still edits every field.
+// The image and its pins, edited together by the site's `hotspots` widget (src/widgets.tsx),
+// which replaces the default form in the editor, so it edits every field.
 /**
  * @title Banner with pins
  * @widget hotspots
