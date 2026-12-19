@@ -17,7 +17,7 @@ import {
   type ErrorInfo,
   type ReactNode,
   useEffect,
-  useState,
+  useRef,
 } from "react";
 import type { EditComponent } from "./define.tsx";
 import { editStore, useEditSession } from "./session.ts";
@@ -91,7 +91,7 @@ export function EditableSection<P>({
   children,
   ...attributes
 }: EditableSectionProps<P>): ReactNode {
-  const [element, setElement] = useState<HTMLElement | null>(null);
+  const element = useRef<HTMLElement | null>(null);
   const session = useEditSession(element);
   const View = view.default as ComponentType<any>;
   const Edit = view.Edit;
@@ -105,7 +105,7 @@ export function EditableSection<P>({
 
   return createElement(
     as,
-    { ...attributes, ref: setElement, "data-manifest-key": manifestKey },
+    { ...attributes, ref: element, "data-manifest-key": manifestKey },
     session && typeof Edit === "function" ? (
       // Keyed by session: a new `start` mounts a fresh `Edit`, and `stop` the view again.
       <EditBoundary key={`edit-${session.id}`} manifestKey={manifestKey}>

@@ -31,13 +31,17 @@ const noSubscribe = () => () => {};
 const nothing = () => null;
 
 /** The session in edit when it names `element`, else `null` (always `null` on the server). */
-export function useEditSession(element: Element | null): EditSession | null {
+export function useEditSession(element: { readonly current: Element | null }): EditSession | null {
   const store = useSyncExternalStore(subscribeStore, editStore, nothing);
   return useSyncExternalStore<EditSession | null>(
     store ? store.subscribe : noSubscribe,
     () => {
+      // Read from a ref, not state: keeping the node in state re-rendered every section once on
+      // hydration. The store only gets a session after mount and notifies on begin/retarget, so
+      // the snapshot is read again with the ref set.
       const session = store?.getSnapshot() ?? null;
-      return session && element && session.element === element ? session : null;
+      const current = element.current;
+      return session && current && session.element === current ? session : null;
     },
     nothing,
   );
