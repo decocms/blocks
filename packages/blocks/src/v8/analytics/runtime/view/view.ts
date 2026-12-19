@@ -45,6 +45,9 @@ export interface ViewData {
   grid?: { fixed: number | boolean; xb: number; yb: number; clicks: number | string }[];
   /** hmScroll rows. */
   depth?: { depth: number; views: number | string }[];
+  /** hmScrollPx rows. When present, scroll reach is drawn in pixels over the page as rendered,
+   *  "load more" included, instead of as a share of a page height. */
+  depthPx?: { px: number; views: number | string }[];
   /** hmAttention rows. */
   attention?: { band: number; ds: number | string }[];
   /** hmSections rows. */
@@ -128,13 +131,17 @@ export function startView(win: Window = window) {
     want = new Set<string>();
   let docW = 0,
     docH = 0;
-  /** Interact: clicks reach the page, so "load more" works. `baseH` is the document height when
-   *  it began: scroll and attention were measured against pages of about that length, so they stay
-   *  painted over it, and whatever the page loads past it is marked as unmeasured, not stretched. */
+  /** Interact: clicks reach the page, so "load more" works. `baseH` is the document height just
+   *  before the first click that reached the page: scroll and attention were measured against pages
+   *  of about that length, so they stay painted over it for the life of the document, interact on
+   *  or off, and whatever a click loaded past it is marked as unmeasured, not stretched. Content
+   *  the page loads on its own before that click (lazy sections) counts as measured. */
   let live = false,
     baseH = 0;
   /** The height scroll reach and attention are drawn over. */
-  const measuredH = () => (live && baseH && baseH < docH ? baseH : docH);
+  const measuredH = () => (baseH && baseH < docH ? baseH : docH);
+  /** Reach in pixels, from the last draw; null when the data has none. */
+  let pxReach: ReturnType<typeof H.reachPx> = null;
   let blocks: { key: string; y: number; h: number }[] = [];
 
   /** Hash every element of the live page: any element can be an anchor (a click on plain text
@@ -211,8 +218,7 @@ export function startView(win: Window = window) {
     d.appendChild(s);
     marks.appendChild(d);
   }
-  function bands(values: ArrayLike<number>, ramp: string) {
-    const mh = measuredH();
+  function bands(values: ArrayLike<number>, ramp: string, mh = measuredH()) {
     wash.style.height = `${mh}px`;
     if (mh < docH) {
       const past = mk("__past");
@@ -269,6 +275,7 @@ export function startView(win: Window = window) {
       (d.depth ?? []).map((r) => [n(r.depth), n(r.views)]),
       views,
     );
+    pxReach = H.reachPx((d.depthPx ?? []).map((r) => [n(r.px), n(r.views)]));
     let legend: number[] = [];
 
     if (d.mode === "clicks") {
@@ -311,6 +318,26 @@ export function startView(win: Window = window) {
         zone.appendChild(chip);
         zone.dataset.key = `sec:${sec}`;
         marks.appendChild(zone);
+      }
+    } else if (d.mode === "scroll" && pxReach) {
+      // Pixels need no measured height: every row of the page as it is now, a page two loaded
+      // through interact included, has its own reach.
+      const px = pxReach,
+        steps = Math.min(600, Math.max(100, Math.ceil(docH / 50)));
+      bands(
+        Array.from({ length: steps }, (_, i) => px.at(((i + 0.5) / steps) * docH)),
+        ramp,
+        docH,
+      );
+      if (d.avgFold)
+        line(
+          (d.avgFold / 100) * measuredH(),
+          `Dobra média, ${Math.round(d.avgFold)}% da página`,
+          "fold",
+        );
+      for (const s of [0.75, 0.5, 0.25]) {
+        const at = px.deepest(s);
+        if (at < docH) line(at, `${Math.round(s * 100)}% chegaram até aqui`, "reach");
       }
     } else if (d.mode === "scroll") {
       bands(
@@ -355,9 +382,11 @@ export function startView(win: Window = window) {
             clicks: clicksBy.get(key) ?? 0,
             reach: s
               ? n(s.reach_pct) / 100
-              : d.depth?.length && b.y < measuredH()
-                ? reach[Math.min(100, Math.floor((b.y / measuredH()) * 100))]
-                : null,
+              : pxReach
+                ? pxReach.at(b.y)
+                : d.depth?.length && b.y < measuredH()
+                  ? reach[Math.min(100, Math.floor((b.y / measuredH()) * 100))]
+                  : null,
             seconds: s ? n(s.avg_s) : null,
           },
         ];
@@ -516,6 +545,17 @@ export function startView(win: Window = window) {
       mraf = win.requestAnimationFrame(() => {
         mraf = 0;
         const y = ev.clientY + win.scrollY;
+        if (data!.mode === "scroll" && pxReach) {
+          post({
+            t: "hover",
+            key: null,
+            x: ev.clientX,
+            y: ev.clientY,
+            pct: docH ? Math.min(1, y / docH) : 0,
+            reach: pxReach.at(y),
+          });
+          return;
+        }
         if (data!.mode === "scroll" || data!.mode === "attention") {
           const mh = measuredH();
           // Past the measured page there is no reach to report.
@@ -564,28 +604,50 @@ export function startView(win: Window = window) {
     ev.preventDefault();
     ev.stopPropagation();
   };
-  /** A click that would load another document: a link to another page, or one opening a tab. */
-  const leaves = (ev: Event) => {
-    const a = (ev.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-    if (!a) return false;
-    if (a.target && a.target !== "_self") return true;
+  /** What a click's link would do. 2: load another document (another origin or path, or a
+   *  target): blocked. 1: only the query differs, the shape of a "load more" built as
+   *  `<a href="?page=2" hx-get=...>`: the click reaches the page so its script can load the next
+   *  batch in place, and only the browser's own navigation is cancelled. 0: no link, or a hash.
+   *  Through `composedPath`, so a link inside a shadow root is seen, not its host. */
+  const linkKind = (ev: Event) => {
+    const a = ev.composedPath().find((x) => (x as Element).matches?.("a[href]")) as
+      | HTMLAnchorElement
+      | undefined;
+    if (!a) return 0;
+    if (a.target && a.target !== "_self") return 2;
     try {
       const u = new URL(a.href, doc.baseURI),
         here = win.location;
-      return u.origin !== here.origin || u.pathname !== here.pathname || u.search !== here.search;
+      return u.origin !== here.origin || u.pathname !== here.pathname
+        ? 2
+        : u.search !== here.search
+          ? 1
+          : 0;
     } catch {
-      return true;
+      return 2;
     }
   };
   doc.addEventListener(
     "click",
     (ev) => {
-      if (live && !leaves(ev)) return;
+      if (live && linkKind(ev) < 2) {
+        if (!baseH) baseH = Math.max(doc.body.scrollHeight, root.scrollHeight);
+        return;
+      }
       block(ev);
       if (!live && hoverKey) post({ t: "select", key: hoverKey });
     },
     true,
   );
+  // Last in the bubble phase, after the page's own handlers: the URL keeps `dq_view=1`.
+  win.addEventListener("click", (ev) => {
+    if (live && linkKind(ev) === 1) ev.preventDefault();
+  });
+  // This page is going: a script behind a click interact let through navigated, or the window is
+  // closing. The parent stops describing it; a frame's `load` would tell it too, a window's cannot.
+  // `beforeunload`, not `pagehide`: by `pagehide` the message arrives with no `source`, and the
+  // parent rightly drops a message it cannot tie to its frame or window.
+  win.addEventListener("beforeunload", () => post({ t: "leave" }));
   doc.addEventListener("submit", block, true);
   doc.addEventListener("auxclick", block, true);
 
@@ -596,6 +658,13 @@ export function startView(win: Window = window) {
       // The handshake: the first message must be `init` from an allowed origin. It pins that origin.
       if (e.data.t !== "init" || !allowed.test(e.origin)) return;
       origin = e.origin;
+      // A page this one navigates to by script loses `dq_view=1`; the collector reads this and
+      // stays off there too (guards.ts).
+      try {
+        win.sessionStorage.setItem("__dq_view", "1");
+      } catch {
+        /* storage blocked */
+      }
       reindex();
       post({
         t: "ready",
@@ -630,7 +699,6 @@ export function startView(win: Window = window) {
       const on = m.on === true;
       if (on === live) return;
       live = on;
-      baseH = on ? Math.max(doc.body.scrollHeight, root.scrollHeight) : 0;
       root.classList.toggle("__hm-live", on);
       soon();
     } else if (m.t === "highlight") {

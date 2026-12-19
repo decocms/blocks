@@ -305,6 +305,34 @@ export function heatCore() {
     return 100;
   }
 
+  /** Scroll reach in document pixels, from hmScrollPx rows: [step top px, views]. `at(y)` is the
+   *  share of views whose viewport bottom got to y; `deepest(share)` the first step fewer than
+   *  that share reached (Infinity when all of them did). Null when no view sent pixels. */
+  function reachPx(rows: [number, number][]) {
+    const steps = rows.filter(([, v]) => v > 0).sort((a, b) => a[0] - b[0]);
+    const total = steps.reduce((s, [, v]) => s + v, 0);
+    if (!total) return null;
+    const below = new Float64Array(steps.length); // views that got to step i or deeper
+    for (let i = steps.length - 1, acc = 0; i >= 0; i--) below[i] = acc += steps[i][1];
+    return {
+      at(y: number): number {
+        let lo = 0,
+          hi = steps.length;
+        while (lo < hi) {
+          const m = (lo + hi) >> 1;
+          if (steps[m][0] < y) lo = m + 1;
+          else hi = m;
+        }
+        // Everyone got as far as the shallowest step: it is somebody's first screen.
+        return lo === 0 ? 1 : lo < steps.length ? below[lo] / total : 0;
+      },
+      deepest(share: number): number {
+        for (let i = 1; i < steps.length; i++) if (below[i] / total < share) return steps[i][0];
+        return Infinity;
+      },
+    };
+  }
+
   /** Attention: deciseconds per 2.5% band → 40 values. */
   function attentionBands(attention: [number, number][]): Float32Array {
     const out = new Float32Array(40);
@@ -328,6 +356,7 @@ export function heatCore() {
     colorize,
     reachCurve,
     depthAtReach,
+    reachPx,
     attentionBands,
   };
 }
