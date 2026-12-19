@@ -108,7 +108,7 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
       for (const i of seen) ss.set(i, ss.get(i)! + act);
     }
     last = n;
-    vis = d.visibilityState == "visible";
+    vis = !d.hidden;
     vw = innerWidth;
     vh = innerHeight;
     top = scrollY;
