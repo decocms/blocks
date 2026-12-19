@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { EditableSection } from "@decocms/blocks/edit";
+import { EditableSection } from "@decocms/blocks/edit/react";
 import { Await, createFileRoute } from "@tanstack/react-router";
 import type { BlockDescriptor } from "../model";
 import { loadPage } from "../page.functions";
