@@ -102,6 +102,9 @@ const finalHooks: Array<() => void> = [];
  *  is being left. A module measuring "this view" closes it here, so route 2 does not inherit
  *  route 1's scroll depth -- which is exactly what `$scroll` did before this existed. */
 const routeHooks: Array<(prev: string) => void> = [];
+/** Experiments this page view already reported an `$exposure` for. Cleared on navigation, so
+ *  each view of the tested page counts once however often the component re-renders. */
+const exposed = new Set<string>();
 
 const log = (...a: unknown[]) => debugOn && console.log("[dq]", ...a);
 const uuidv7 = (): string => {
@@ -350,6 +353,24 @@ const api = {
     cfg.x = { ...(cfg.x ?? {}), [id]: variant };
   },
   variant: (id: string) => cfg.x?.[id],
+  /** The visitor SAW what experiment `id` changes, in whichever arm. The site calls it where the
+   *  change is on screen -- the tested listing, the new checkout step -- in every arm alike, so
+   *  the read can keep only visitor-days that could have been affected; one that never opened
+   *  the tested page dilutes the effect toward zero.
+   *
+   *  `exp` carries THIS key alone, not the whole map: the experiment facts fan an event out to
+   *  every key it carries, so a full map would count a visitor shown test A as exposed to the
+   *  test B they are also in. No arm means no test for this visitor, so nothing is sent. */
+  exposure: (id: string) => {
+    const variant = cfg.x?.[id];
+    if (!variant) {
+      log("no arm for", id, "; exposure not sent");
+      return;
+    }
+    if (exposed.has(id)) return;
+    exposed.add(id);
+    enqueue("$exposure", undefined, { exp: { [id]: variant } });
+  },
   captureException: (err: unknown, props?: Props) => {
     const e = err as Error;
     enqueue("$error", props, {
@@ -527,6 +548,7 @@ function boot() {
   const route = () => {
     const prev = lastPath;
     lastPath = location.pathname;
+    exposed.clear();
     for (const fn of routeHooks) {
       try {
         fn(prev);
