@@ -605,6 +605,11 @@ export function startView(win: Window = window) {
   win.addEventListener("click", (ev) => {
     if (live && linkKind(ev) === 1) ev.preventDefault();
   });
+  // This page is going: a script behind a click interact let through navigated, or the window is
+  // closing. The parent stops describing it; a frame's `load` would tell it too, a window's cannot.
+  // `beforeunload`, not `pagehide`: by `pagehide` the message arrives with no `source`, and the
+  // parent rightly drops a message it cannot tie to its frame or window.
+  win.addEventListener("beforeunload", () => post({ t: "leave" }));
   doc.addEventListener("submit", block, true);
   doc.addEventListener("auxclick", block, true);
 
