@@ -120,10 +120,12 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
         observe(d.body);
       }
     }
-    sd = Math.max(sd, dh ? Math.min(100, Math.round(((top + vh) * 100) / dh)) : 100);
-    // The same reach in pixels. `sd` is a share of a page that grows: on a list with "load more"
-    // the end of page one and the end of page two are both 100. Pixels keep them apart.
-    sp = Math.max(sp, Math.round(top + vh));
+    // Reach in document pixels (the Worker rounds it). `sd`, the share of the page, alone cannot
+    // tell the end of page one from the end of page two on a list with "load more": both are 100.
+    // Taken from `sp` it equals the share at the deepest point, and never more than the earlier
+    // maximum it is combined with, because `dh` only grows.
+    sp = Math.max(sp, top + vh);
+    sd = Math.max(sd, dh ? Math.min(100, Math.round((sp * 100) / dh)) : 100);
   };
   const poke = () => {
     const n = now();
@@ -132,6 +134,8 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
   };
 
   // ---- sections: Deco sections and FastStore component roots, the same roots clicks use -----
+  // Thresholds 0, .1, ... 1, generated: the literal list cost the bytes `sp` needed under the
+  // module's gzip budget.
   const io = new IntersectionObserver(
     guard((es: IntersectionObserverEntry[]) => {
       if (!on) return;
@@ -145,7 +149,7 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
         } else seen.delete(i);
       }
     }),
-    { threshold: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1] },
+    { threshold: [...Array(11).keys()].map((i) => i / 10) },
   );
   // Top-down to the first root on each branch: visits the page scaffolding, not the inside of
   // every component. Re-run when the document grows, which is when lazy sections appear.
