@@ -32,6 +32,7 @@
  * an effect can tell whether the page is framed.
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { acceptsMessage, assetUrl, isFramed, newRequestId, readyTargets } from "../edit/trust.ts";
 import {
   WIDGET_ASSET_KINDS,
   WIDGET_CAPABILITY,
@@ -45,7 +46,6 @@ import {
 } from "../protocol/widget.ts";
 import { exactOrigins } from "../v8/preview/origins.ts";
 import type { WidgetDefinition } from "./define.ts";
-import { acceptsMessage, assetUrl, isFramed, newRequestId, readyTargets } from "./trust.ts";
 
 export interface WidgetHostProps {
   /** The widget's name: the route's last segment (`/deco/widgets/<name>`). */

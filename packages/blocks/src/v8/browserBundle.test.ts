@@ -191,7 +191,7 @@ describe("v8 core bundle", () => {
       const inputs = Object.keys(JSON.parse(readFileSync(metafile, "utf-8")).inputs);
       for (const input of inputs) {
         expect(input, input).toMatch(
-          /(^|\/)(packages\/blocks\/src\/(widget\/[^/]+|v8\/preview\/origins\.ts|protocol\/widget\.ts)|node_modules\/(react|scheduler)\/.*)$/,
+          /(^|\/)(packages\/blocks\/src\/(widget\/[^/]+|edit\/trust\.ts|v8\/preview\/origins\.ts|protocol\/widget\.ts)|node_modules\/(react|scheduler)\/.*)$/,
         );
       }
     } finally {
@@ -199,7 +199,7 @@ describe("v8 core bundle", () => {
     }
   });
 
-  it("@decocms/blocks/edit bundles for a browser with no server code: only its own files, the shared trust rules, the edit protocol and React", () => {
+  it("@decocms/blocks/edit (the core) bundles for a browser with no server code and no React: its own files, the trust rules' origins and the edit protocol", () => {
     const dir = mkdtempSync(join(tmpdir(), "blocks-edit-bundle-"));
     try {
       const metafile = join(dir, "meta.json");
@@ -215,13 +215,41 @@ describe("v8 core bundle", () => {
         "../edit/index.ts",
       );
       const output = readFileSync(outfile, "utf-8");
-      expect(output).not.toMatch(/node:|require\("(?!react)/);
+      expect(output).not.toMatch(/node:|require\(/);
       expect(output).toContain("deco:edit:ready");
-      expect(output).not.toMatch(/createCMS|AsyncLocalStorage|deco:load|deco:widget:/);
+      expect(output).not.toMatch(
+        /createCMS|AsyncLocalStorage|deco:load|deco:widget:|["']react(-dom)?["']/,
+      );
       const inputs = Object.keys(JSON.parse(readFileSync(metafile, "utf-8")).inputs);
       for (const input of inputs) {
         expect(input, input).toMatch(
-          /(^|\/)(packages\/blocks\/src\/(edit\/[^/]+|widget\/trust\.ts|v8\/preview\/origins\.ts|protocol\/edit\.ts)|node_modules\/(react|scheduler)\/.*)$/,
+          /(^|\/)packages\/blocks\/src\/(edit\/[^/]+\.ts|v8\/preview\/origins\.ts|protocol\/edit\.ts)$/,
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("@decocms/blocks/edit/react bundles with only the core, React and its own files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "blocks-edit-react-bundle-"));
+    try {
+      const metafile = join(dir, "meta.json");
+      bundle(
+        [
+          "--platform=browser",
+          "--splitting",
+          '--define:process.env.NODE_ENV="production"',
+          `--metafile=${metafile}`,
+          `--outdir=${dir}`,
+          "--log-level=error",
+        ],
+        "../edit/react/index.ts",
+      );
+      const inputs = Object.keys(JSON.parse(readFileSync(metafile, "utf-8")).inputs);
+      for (const input of inputs) {
+        expect(input, input).toMatch(
+          /(^|\/)(packages\/blocks\/src\/(edit\/[^/]+\.ts|edit\/react\/[^/]+\.tsx?|v8\/preview\/origins\.ts|protocol\/edit\.ts)|node_modules\/(react|scheduler)\/.*)$/,
         );
       }
     } finally {

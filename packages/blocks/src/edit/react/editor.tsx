@@ -1,16 +1,16 @@
 "use client";
 
 /**
- * `defineEdit`: how a section is edited inside the editor's preview. A section module exports
- * `Edit = defineEdit<Props>(render)` beside its default component; `EditableSection` renders it,
- * only for the one section the editor's `start` named (`./EditHost.tsx`), in place of the component.
+ * The editing UI a section's `Edit` renders (`./define.tsx` imports this chunk lazily, so a
+ * visitor never downloads it): `Section` (the real component with the current props, plus a layer
+ * for the controls), and the primitives `Text`, `Image` and `List`. A primitive finds its element
+ * with `at`, a CSS selector inside the section (inside the item, within `List`), and edits the
+ * field at `field`, a dot/bracket path of the props (`title`, `posts[2].title`). The controls are
+ * drawn over the real elements and follow them (resize, scroll, each render); the real component
+ * re-renders after each change. Every control is a focusable button named after its field, and
+ * a group of controls shows on hover and while the focus is in its item or on the controls.
  *
- * `render` gets `Section` (the real component with the current props, plus a layer for the
- * controls), the props, `set`, the primitives `Text`, `Image` and `List`, the editor's locale and
- * whether it is read-only. A primitive finds its element with `at`, a CSS selector inside the
- * section (inside the item, within `List`), and edits the field at `field`, a dot/bracket path of
- * the props (`title`, `posts[2].title`). The controls are drawn over the real elements and follow
- * them (resize, scroll, each render); the real component re-renders after each change.
+ * Built only on `@decocms/blocks/edit`'s public API (`../index.ts`).
  */
 import {
   type ComponentType,
@@ -23,57 +23,24 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import type { EditSectionProps } from "../protocol/edit.ts";
-import { addItem, dropIndex, inRow, moveItem, type Rect, removeItem } from "./list.ts";
-import { getPath, setPath } from "./path.ts";
-import { editStore } from "./store.ts";
+import type { EditSectionProps } from "../../protocol/index.ts";
+import {
+  addItem,
+  dropIndex,
+  getEditStore,
+  getPath,
+  inRow,
+  moveItem,
+  type Rect,
+  removeItem,
+  setPath,
+} from "../index.ts";
+import type { EditApi, EditProps, EditSet } from "./define.tsx";
 import { chip, EDIT_CSS, GripIcon, ICONS, Icon, type Labels, labelsFor, ui } from "./ui.tsx";
 
 type SectionProps = EditSectionProps;
-
-/** What `EditableSection` passes a section's `Edit`. */
-export interface EditProps<P> {
-  /** The section's real component. */
-  View: ComponentType<P>;
-  /** The latest props: the editor's, then each local change. */
-  props: P;
-  locale: string;
-  readOnly: boolean;
-}
-
-/** Sets one field (`set("posts[1].title", "Hi")`), or the whole props from the latest ones. */
-export interface EditSet<P> {
-  (field: string, value: unknown): void;
-  (update: (props: P) => P): void;
-}
-
-/** What `defineEdit`'s `render` gets. */
-export interface EditApi<P> {
-  /** The real component with `props`; the primitives go inside it. */
-  Section: (props: { children?: ReactNode }) => ReactNode;
-  props: P;
-  set: EditSet<P>;
-  /** The element's text edits the string at `field`: Enter or leaving it saves, Esc undoes. */
-  Text: (props: { field: string; at: string; placeholder?: string }) => ReactNode;
-  /** A button over the element opens the editor's asset picker; the URL goes to `field`. */
-  Image: (props: { field: string; at: string }) => ReactNode;
-  /**
-   * Each element matching `at` is item `i` of the array at `field`: drag to reorder, remove, and
-   * "+" to add a copy of the last item with blank strings. `children(i)` holds the item's
-   * primitives, whose `at` is searched inside the item.
-   */
-  List: (props: {
-    field: string;
-    at: string;
-    children?: (index: number) => ReactNode;
-  }) => ReactNode;
-  locale: string;
-  readOnly: boolean;
-}
-
-/** A section's `Edit`, made with {@link defineEdit}. */
-export type EditComponent<P> = ComponentType<EditProps<P>>;
 
 interface EditContextValue {
   View: ComponentType<any>;
@@ -93,6 +60,8 @@ interface Frame {
   tick: number;
   /** The pointer, in the section's coordinates, while it is over the section. */
   pointer: { x: number; y: number } | null;
+  /** The focused element inside the section (its content or a control), else `null`. */
+  focus: Element | null;
 }
 
 const FrameContext = /* @__PURE__ */ createContext<Frame | null>(null);
@@ -102,6 +71,12 @@ const ScopeContext = /* @__PURE__ */ createContext<Element | null>(null);
 
 /** An item is being dragged: the items' own controls hide meanwhile. */
 const DraggingContext = /* @__PURE__ */ createContext(false);
+
+/** How long the editor's refusal of a change shows over the section. */
+const REJECTION_MS = 5000;
+
+const within = (element: Element | null, focus: Element | null) =>
+  !!element && !!focus && element.contains(focus);
 
 function useEdit(): EditContextValue {
   const value = useContext(EditContext);
@@ -182,54 +157,43 @@ function useTarget(at: string): {
   return target;
 }
 
-/** Declares how a section is edited in the preview; export it as the section module's `Edit`. */
-export function defineEdit<P>(render: (api: EditApi<P>) => ReactNode): EditComponent<P> {
-  function Edit({ View, props, locale, readOnly }: EditProps<P>) {
-    // The session this `Edit` was mounted for (`EditableSection` keys it by session): a late `set`
-    // (an asset picked after the edit moved on) changes nothing.
-    const [sessionId] = useState(() => editStore.getSnapshot()?.id ?? null);
-    const set = useMemo<EditSet<SectionProps>>(
-      () => (fieldOrUpdate: string | ((props: SectionProps) => SectionProps), value?: unknown) => {
-        const session = editStore.getSnapshot();
-        if (!session || session.id !== sessionId || session.readOnly) return;
-        try {
-          editStore.change(
-            typeof fieldOrUpdate === "function"
-              ? fieldOrUpdate(session.props)
-              : setPath(session.props, fieldOrUpdate, value),
-          );
-        } catch (error) {
-          console.error("[deco] edit:", error);
-        }
-      },
-      [sessionId],
-    );
-    const context = useMemo<EditContextValue>(
-      () => ({
-        View: View as ComponentType<any>,
-        props: props as SectionProps,
-        readOnly,
-        t: labelsFor(locale),
-        set,
-      }),
-      [View, props, readOnly, locale, set],
-    );
-    return (
-      <EditContext.Provider value={context}>
-        {render({
-          Section,
-          props,
-          set: set as unknown as EditSet<P>,
-          Text,
-          Image,
-          List,
-          locale,
-          readOnly,
-        })}
-      </EditContext.Provider>
-    );
-  }
-  return Edit;
+/** A section's `Edit`, once the editing UI loaded: runs `render` with the primitives. */
+export default function EditRenderer({
+  render,
+  View,
+  props,
+  locale,
+  readOnly,
+}: EditProps<SectionProps> & { render: (api: EditApi<SectionProps>) => ReactNode }) {
+  // The session this `Edit` was mounted for (`EditableSection` keys it by session): a late `set`
+  // (an asset picked after the edit moved on) changes nothing.
+  const [sessionId] = useState(() => getEditStore().getSnapshot()?.id ?? null);
+  const set = useMemo<EditSet<SectionProps>>(
+    () => (fieldOrUpdate: string | ((props: SectionProps) => SectionProps), value?: unknown) => {
+      const store = getEditStore();
+      const session = store.getSnapshot();
+      if (!session || session.id !== sessionId || session.readOnly) return;
+      try {
+        store.change(
+          typeof fieldOrUpdate === "function"
+            ? fieldOrUpdate(session.props)
+            : setPath(session.props, fieldOrUpdate, value),
+        );
+      } catch (error) {
+        console.error("[deco] edit:", error);
+      }
+    },
+    [sessionId],
+  );
+  const context = useMemo<EditContextValue>(
+    () => ({ View, props, readOnly, t: labelsFor(locale), set }),
+    [View, props, readOnly, locale, set],
+  );
+  return (
+    <EditContext.Provider value={context}>
+      {render({ Section, props, set, Text, Image, List, locale, readOnly })}
+    </EditContext.Provider>
+  );
 }
 
 function Section({ children }: { children?: ReactNode }) {
@@ -251,9 +215,30 @@ function Section({ children }: { children?: ReactNode }) {
   );
 }
 
+/** The editor's latest refusal of a change, shown for {@link REJECTION_MS}. */
+function useRejection(): string | null {
+  const store = getEditStore();
+  const rejection = useSyncExternalStore(
+    store.subscribe,
+    () => store.getSnapshot()?.rejection ?? null,
+    () => null,
+  );
+  const [shown, setShown] = useState<{ id: number; reason: string } | null>(null);
+  useEffect(() => {
+    if (!rejection) return;
+    setShown(rejection);
+    const timer = setTimeout(
+      () => setShown((current) => (current?.id === rejection.id ? null : current)),
+      REJECTION_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [rejection]);
+  return shown?.reason ?? null;
+}
+
 /**
- * The controls' layer, over the section. It owns the pointer and the re-measure tick, so the
- * pointer moving re-renders the controls and not the section.
+ * The controls' layer, over the section. It owns the pointer, the focus and the re-measure tick,
+ * so the pointer moving re-renders the controls and not the section.
  */
 function Overlay({
   root,
@@ -264,9 +249,12 @@ function Overlay({
   content: HTMLElement;
   children?: ReactNode;
 }) {
+  const { t } = useEdit();
   const [tick, setTick] = useState(0);
   const [client, setClient] = useState<{ x: number; y: number } | null>(null);
   const [origin, setOrigin] = useState({ x: 0, y: 0 });
+  const [focus, setFocus] = useState<Element | null>(null);
+  const rejection = useRejection();
 
   useEffect(() => {
     let frame: ReturnType<typeof nextFrame> | 0 = 0;
@@ -279,6 +267,11 @@ function Overlay({
     };
     const onMove = (event: PointerEvent) => setClient({ x: event.clientX, y: event.clientY });
     const onLeave = () => setClient(null);
+    const onFocusIn = (event: FocusEvent) => setFocus(event.target as Element | null);
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget as Element | null;
+      setFocus(next && root.contains(next) ? next : null);
+    };
     // Editing, a link doesn't navigate (the editor's wireframe cancels it too).
     const onClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
@@ -295,6 +288,8 @@ function Overlay({
     });
     root.addEventListener("pointermove", onMove);
     root.addEventListener("pointerleave", onLeave);
+    root.addEventListener("focusin", onFocusIn);
+    root.addEventListener("focusout", onFocusOut);
     root.addEventListener("click", onClick, true);
     content.addEventListener("load", bump, true);
     addEventListener("resize", bump, { passive: true });
@@ -306,6 +301,8 @@ function Overlay({
       mutations.disconnect();
       root.removeEventListener("pointermove", onMove);
       root.removeEventListener("pointerleave", onLeave);
+      root.removeEventListener("focusin", onFocusIn);
+      root.removeEventListener("focusout", onFocusOut);
       root.removeEventListener("click", onClick, true);
       content.removeEventListener("load", bump, true);
       removeEventListener("resize", bump);
@@ -326,8 +323,9 @@ function Overlay({
       content,
       tick,
       pointer: client ? { x: client.x - origin.x, y: client.y - origin.y } : null,
+      focus,
     }),
-    [root, content, tick, client, origin],
+    [root, content, tick, client, origin, focus],
   );
 
   return (
@@ -341,6 +339,34 @@ function Overlay({
       }}
     >
       <FrameContext.Provider value={frame}>{children}</FrameContext.Provider>
+      <div
+        role="status"
+        aria-live="polite"
+        data-deco-edit-rejection=""
+        style={
+          rejection
+            ? {
+                ...chip,
+                left: "50%",
+                top: 8,
+                transform: "translateX(-50%)",
+                height: "auto",
+                maxWidth: "min(90%, 420px)",
+                padding: "8px 12px",
+                gap: 8,
+                lineHeight: 1.35,
+                color: ui.danger,
+                cursor: "default",
+              }
+            : { position: "absolute", width: 1, height: 1, overflow: "hidden" }
+        }
+      >
+        {rejection && (
+          <>
+            <strong>{t.notSaved}:</strong> {rejection}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -368,13 +394,34 @@ function setEditable(element: HTMLElement): void {
   }
 }
 
-function Text({ field, at, placeholder }: { field: string; at: string; placeholder?: string }) {
+/** Sets `name` on `element` for the edit, and gives back what was there before. */
+function lend(element: HTMLElement, name: string, value: string): () => void {
+  const before = element.getAttribute(name);
+  element.setAttribute(name, value);
+  return () => {
+    if (before === null) element.removeAttribute(name);
+    else element.setAttribute(name, before);
+  };
+}
+
+function Text({
+  field,
+  at,
+  placeholder,
+  label,
+}: {
+  field: string;
+  at: string;
+  placeholder?: string;
+  label?: string;
+}) {
   const { readOnly, set, t } = useEdit();
   const frame = useContext(FrameContext);
   const { element, rect } = useTarget(at);
   const [focused, setFocused] = useState(false);
   const dragging = useContext(DraggingContext);
   const hint = placeholder ?? t.typeHere;
+  const name = label ?? field;
 
   useLayoutEffect(() => {
     if (!element || readOnly) return;
@@ -384,20 +431,21 @@ function Text({ field, at, placeholder }: { field: string; at: string; placehold
       console.warn(`[deco] edit: "${at}" holds more than text; it is not editable as "${field}"`);
       return;
     }
+    const store = getEditStore();
     let before = "";
     let reverted = false;
     const saved = () => {
-      const value = getPath(editStore.getSnapshot()?.props, field);
+      const value = getPath(store.getSnapshot()?.props, field);
       return typeof value === "string" ? value : "";
     };
     const onFocus = () => {
       before = element.textContent ?? "";
       reverted = false;
-      editStore.setTyping(true);
+      store.setTyping(true);
       setFocused(true);
     };
     const onBlur = () => {
-      editStore.setTyping(false);
+      store.setTyping(false);
       setFocused(false);
       if (reverted) return;
       const next = (element.textContent ?? "").replace(/\s*[\r\n]+\s*/g, " ");
@@ -406,7 +454,7 @@ function Text({ field, at, placeholder }: { field: string; at: string; placehold
         element.textContent = next;
       }
       if (next !== saved()) set(field, next);
-      editStore.flush();
+      store.flush();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
@@ -422,21 +470,25 @@ function Text({ field, at, placeholder }: { field: string; at: string; placehold
       }
     };
     setEditable(element);
-    element.setAttribute("data-deco-edit-text", "");
-    element.setAttribute("data-deco-placeholder", hint);
+    const restore = [
+      lend(element, "data-deco-edit-text", ""),
+      lend(element, "data-deco-placeholder", hint),
+      lend(element, "role", "textbox"),
+      lend(element, "aria-label", name),
+      lend(element, "aria-multiline", "false"),
+    ];
     element.addEventListener("focus", onFocus);
     element.addEventListener("blur", onBlur);
     element.addEventListener("keydown", onKeyDown);
     return () => {
-      if (document.activeElement === element) editStore.setTyping(false);
+      if (document.activeElement === element) store.setTyping(false);
       element.removeEventListener("focus", onFocus);
       element.removeEventListener("blur", onBlur);
       element.removeEventListener("keydown", onKeyDown);
       element.removeAttribute("contenteditable");
-      element.removeAttribute("data-deco-edit-text");
-      element.removeAttribute("data-deco-placeholder");
+      for (const undo of restore) undo();
     };
-  }, [element, readOnly, field, at, hint, set]);
+  }, [element, readOnly, field, at, hint, name, set]);
 
   if (readOnly || !rect) return null;
   const hovered = !dragging && contains(rect, frame?.pointer ?? null, 2);
@@ -459,9 +511,9 @@ function Text({ field, at, placeholder }: { field: string; at: string; placehold
       />
       {focused && (
         <div
+          aria-hidden="true"
           style={{
             ...chip,
-            pointerEvents: "none",
             cursor: "default",
             height: 24,
             padding: "0 8px",
@@ -481,18 +533,23 @@ function Text({ field, at, placeholder }: { field: string; at: string; placehold
   );
 }
 
-function Image({ field, at }: { field: string; at: string }) {
+function Image({ field, at, label }: { field: string; at: string; label?: string }) {
   const { readOnly, set, t, props } = useEdit();
   const frame = useContext(FrameContext);
-  const { rect } = useTarget(at);
-  const [picking, setPicking] = useState(false);
+  const { element, rect } = useTarget(at);
+  const [picking, setPicking] = useState<AbortController | null>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
   const dragging = useContext(DraggingContext);
 
-  // The button is enabled again before it takes the focus back.
+  // While picking, the focus waits on "Cancel"; after, it goes back to the button.
   useEffect(() => {
-    if (picking || !refocus.current) return;
+    if (picking) {
+      cancel.current?.focus();
+      return;
+    }
+    if (!refocus.current) return;
     refocus.current = false;
     button.current?.focus();
   }, [picking]);
@@ -500,33 +557,61 @@ function Image({ field, at }: { field: string; at: string }) {
   if (readOnly || !rect || (dragging && !picking)) return null;
   const current = getPath(props, field);
   const empty = typeof current !== "string" || current === "";
-  if (!empty && !picking && !contains(rect, frame?.pointer ?? null)) return null;
+  const active =
+    empty ||
+    picking !== null ||
+    contains(rect, frame?.pointer ?? null) ||
+    within(element, frame?.focus ?? null);
 
   const pick = async () => {
-    setPicking(true);
-    const url = await editStore.pickAsset("image");
-    refocus.current = true;
-    setPicking(false);
+    const controller = new AbortController();
+    setPicking(controller);
+    const url = await getEditStore().pickAsset("image", controller.signal);
+    refocus.current = document.activeElement === cancel.current;
+    setPicking(null);
     if (url) set(field, url);
   };
+  const name = label ?? field;
+  const center = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
   return (
-    <button
-      ref={button}
-      type="button"
-      disabled={picking}
-      onClick={pick}
-      style={{
-        ...chip,
-        padding: "0 12px",
-        left: rect.x + rect.w / 2,
-        top: rect.y + rect.h / 2,
-        transform: "translate(-50%, -50%)",
-        cursor: picking ? "progress" : "pointer",
-      }}
-    >
-      <Icon d={ICONS.image} />
-      {picking ? t.choosing : empty ? t.chooseImage : t.changeImage}
-    </button>
+    <div data-deco-edit-controls="" data-active={active ? "" : undefined}>
+      <button
+        ref={button}
+        type="button"
+        disabled={picking !== null}
+        onClick={pick}
+        aria-label={`${empty ? t.chooseImage : t.changeImage}: ${name}`}
+        style={{
+          ...chip,
+          padding: "0 12px",
+          left: center.x,
+          top: center.y,
+          transform: "translate(-50%, -50%)",
+          cursor: picking ? "progress" : "pointer",
+        }}
+      >
+        <Icon d={ICONS.image} />
+        {picking ? t.choosing : empty ? t.chooseImage : t.changeImage}
+      </button>
+      {picking && (
+        <button
+          ref={cancel}
+          type="button"
+          onClick={() => picking.abort()}
+          aria-label={`${t.cancel}: ${name}`}
+          style={{
+            ...chip,
+            padding: "0 10px",
+            left: center.x,
+            top: center.y + 22,
+            transform: "translateX(-50%)",
+          }}
+        >
+          <Icon d={ICONS.close} size={13} />
+          {t.cancel}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -542,10 +627,12 @@ type Drag = {
 function List({
   field,
   at,
+  label,
   children,
 }: {
   field: string;
   at: string;
+  label?: string;
   children?: (index: number) => ReactNode;
 }) {
   const { readOnly, set, t, props } = useEdit();
@@ -587,6 +674,8 @@ function List({
       for (const name of [
         "id",
         "contenteditable",
+        "role",
+        "aria-label",
         "data-deco-edit-text",
         "data-deco-section-index",
       ]) {
@@ -610,11 +699,12 @@ function List({
   const value = getPath(props, field);
   const list = Array.isArray(value) ? value : [];
   const count = Math.min(list.length, items.elements.length);
+  const elements = items.elements.slice(0, count);
   const rects = items.rects.slice(0, count);
 
   const scoped = (
     <DraggingContext.Provider value={drag !== null}>
-      {items.elements.slice(0, count).map((element, index) => (
+      {elements.map((element, index) => (
         <ScopeContext.Provider key={index} value={element}>
           {children?.(index)}
         </ScopeContext.Provider>
@@ -623,56 +713,100 @@ function List({
   );
   if (readOnly || !frame) return scoped;
 
+  const name = label ?? field;
   const pointer = frame.pointer;
-  const hovered = drag ? null : rects.findIndex((rect) => contains(rect, pointer, 6));
+  const hovered = drag ? -1 : rects.findIndex((rect) => contains(rect, pointer, 6));
+  const focused = drag ? -1 : elements.findIndex((element) => within(element, frame.focus));
   const local = (event: ReactPointerEvent) => {
     const origin = frame.root.getBoundingClientRect();
     return { x: event.clientX - origin.left, y: event.clientY - origin.top };
   };
   const latestList = (): unknown[] => {
-    const current = getPath(editStore.getSnapshot()?.props, field);
+    const current = getPath(getEditStore().getSnapshot()?.props, field);
     return Array.isArray(current) ? current : [];
   };
+  const itemName = (index: number) => `${t.item} ${index + 1} ${t.of} ${name}`;
 
-  const handle = (index: number, rect: Rect) => (
-    <button
-      type="button"
-      title={t.drag}
-      aria-label={`${t.drag} (${index + 1})`}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        dragged.current = items.elements[index] ?? null;
-        const p = local(event);
-        setDrag({
-          from: index,
-          to: index,
-          ...p,
-          dx: p.x - rect.x,
-          dy: p.y - rect.y,
-        });
-      }}
-      onPointerMove={(event) => {
-        if (!drag) return;
-        const p = local(event);
-        setDrag({ ...drag, ...p, to: dropIndex(rects, p, drag.from) });
-      }}
-      onPointerUp={() => {
-        if (drag && drag.to !== drag.from) set(field, moveItem(latestList(), drag.from, drag.to));
-        setDrag(null);
-      }}
-      onPointerCancel={() => setDrag(null)}
-      style={{
-        ...chip,
-        left: rect.x + 8,
-        top: rect.y + 8,
-        cursor: drag ? "grabbing" : "grab",
-      }}
-    >
-      <GripIcon />
-    </button>
-  );
+  /** Item `index`'s controls: the drag handle, move before/after, remove. */
+  const controls = (index: number, rect: Rect | null) => {
+    if (!rect) return null;
+    const active = drag ? drag.from === index : index === hovered || index === focused;
+    const row = inRow(rects, index);
+    const moveBy = (step: number) => set(field, moveItem(latestList(), index, index + step));
+    return (
+      <div
+        key={index}
+        data-deco-edit-controls=""
+        data-active={active ? "" : undefined}
+        data-deco-edit-item={index}
+      >
+        <button
+          type="button"
+          tabIndex={-1}
+          title={t.drag}
+          aria-label={`${t.drag}: ${itemName(index)}`}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            dragged.current = items.elements[index] ?? null;
+            const p = local(event);
+            setDrag({ from: index, to: index, ...p, dx: p.x - rect.x, dy: p.y - rect.y });
+          }}
+          onPointerMove={(event) => {
+            if (!drag) return;
+            const p = local(event);
+            setDrag({ ...drag, ...p, to: dropIndex(rects, p, drag.from) });
+          }}
+          onPointerUp={() => {
+            if (drag && drag.to !== drag.from) {
+              set(field, moveItem(latestList(), drag.from, drag.to));
+            }
+            setDrag(null);
+          }}
+          onPointerCancel={() => setDrag(null)}
+          style={{ ...chip, left: rect.x + 8, top: rect.y + 8, cursor: drag ? "grabbing" : "grab" }}
+        >
+          <GripIcon />
+        </button>
+        {!drag && index > 0 && (
+          <button
+            type="button"
+            title={row ? t.moveLeft : t.moveUp}
+            aria-label={`${row ? t.moveLeft : t.moveUp}: ${itemName(index)}`}
+            onClick={() => moveBy(-1)}
+            style={{ ...chip, left: rect.x + 42, top: rect.y + 8 }}
+          >
+            <Icon d={row ? ICONS.left : ICONS.up} />
+          </button>
+        )}
+        {!drag && index < count - 1 && (
+          <button
+            type="button"
+            title={row ? t.moveRight : t.moveDown}
+            aria-label={`${row ? t.moveRight : t.moveDown}: ${itemName(index)}`}
+            onClick={() => moveBy(1)}
+            style={{ ...chip, left: rect.x + (index > 0 ? 76 : 42), top: rect.y + 8 }}
+          >
+            <Icon d={row ? ICONS.right : ICONS.down} />
+          </button>
+        )}
+        {!drag && (
+          <button
+            type="button"
+            title={t.remove}
+            aria-label={`${t.remove}: ${itemName(index)}`}
+            onClick={() => set(field, removeItem(latestList(), index))}
+            onMouseEnter={(event) => (event.currentTarget.style.color = ui.danger)}
+            onMouseLeave={(event) => (event.currentTarget.style.color = ui.fg)}
+            style={{ ...chip, left: rect.x + rect.w - 38, top: rect.y + 8 }}
+          >
+            <Icon d={ICONS.trash} />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   let add: { x: number; y: number };
   const last = rects[count - 1];
@@ -696,21 +830,19 @@ function List({
       h: Math.max(acc.y + acc.h, rect.y + rect.h) - y,
     };
   }, null);
-  const showAdd = !drag && (count === 0 || contains(union, pointer, 32));
+  const showAdd = !drag && (count === 0 || contains(union, pointer, 32) || focused >= 0);
 
   const from = drag ? rects[drag.from] : null;
   const to = drag && drag.to !== drag.from ? rects[drag.to] : null;
   const row = drag ? inRow(rects, drag.to) : false;
   const after = drag ? drag.to > drag.from : false;
-  // The item under the pointer, or the one being dragged: its handle stays the same element, so
-  // the pointer stays captured when the drag starts.
-  const active = drag ? drag.from : hovered !== null && hovered >= 0 ? hovered : null;
-  const activeRect = active === null ? null : rects[active];
+  const ringed = drag ? -1 : hovered >= 0 ? hovered : focused;
+  const ringRect = ringed >= 0 ? rects[ringed] : null;
 
   return (
     <>
       {scoped}
-      {!drag && activeRect && <Ring rect={activeRect} />}
+      {ringRect && <Ring rect={ringRect} />}
       {drag && from && (
         <div
           style={{
@@ -758,40 +890,29 @@ function List({
           }}
         />
       )}
-      {active !== null && activeRect && handle(active, activeRect)}
-      {!drag && active !== null && activeRect && (
-        <button
-          type="button"
-          title={t.remove}
-          aria-label={`${t.remove} (${active + 1})`}
-          onClick={() => set(field, removeItem(latestList(), active))}
-          onMouseEnter={(event) => (event.currentTarget.style.color = ui.danger)}
-          onMouseLeave={(event) => (event.currentTarget.style.color = ui.fg)}
-          style={{ ...chip, left: activeRect.x + activeRect.w - 38, top: activeRect.y + 8 }}
-        >
-          <Icon d={ICONS.trash} />
-        </button>
-      )}
-      {showAdd && (
-        <button
-          type="button"
-          title={t.add}
-          aria-label={t.add}
-          onClick={() => set(field, addItem(latestList()))}
-          style={{
-            ...chip,
-            left: add.x,
-            top: add.y,
-            transform: "translate(-50%, -50%)",
-            width: 32,
-            height: 32,
-            borderRadius: 999,
-            border: "1px solid rgba(10,10,9,.12)",
-            background: ui.lime,
-          }}
-        >
-          <Icon d={ICONS.plus} size={16} />
-        </button>
+      {rects.map((rect, index) => controls(index, rect))}
+      {!drag && (
+        <div data-deco-edit-controls="" data-active={showAdd ? "" : undefined}>
+          <button
+            type="button"
+            title={t.add}
+            aria-label={`${t.add} ${t.to} ${name}`}
+            onClick={() => set(field, addItem(latestList()))}
+            style={{
+              ...chip,
+              left: add.x,
+              top: add.y,
+              transform: "translate(-50%, -50%)",
+              width: 32,
+              height: 32,
+              borderRadius: 999,
+              border: "1px solid rgba(10,10,9,.12)",
+              background: ui.lime,
+            }}
+          >
+            <Icon d={ICONS.plus} size={16} />
+          </button>
+        </div>
       )}
     </>
   );

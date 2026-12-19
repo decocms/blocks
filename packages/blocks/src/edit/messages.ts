@@ -23,6 +23,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 const isIndex = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
+/** A `changeId` (and a `requestId`): 1 to 64 characters. */
+const isId = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= 64;
+
 /** Props as the page may keep them: a plain object without `__resolveType`. */
 function isProps(value: unknown): value is EditSectionProps {
   return isPlainObject(value) && !Object.hasOwn(value, "__resolveType");
@@ -68,11 +72,22 @@ export function parseEditorMessage(data: unknown): EditorToEditMessage | null {
       return { type: EDIT_MESSAGE.update, sectionIndex, props };
     }
     case EDIT_MESSAGE.stop:
-      return { type: EDIT_MESSAGE.stop };
+      return isIndex(data.sectionIndex)
+        ? { type: EDIT_MESSAGE.stop, sectionIndex: data.sectionIndex }
+        : { type: EDIT_MESSAGE.stop };
     case EDIT_MESSAGE.asset: {
       const { requestId, url } = data;
       if (typeof requestId !== "string" || (url !== null && typeof url !== "string")) return null;
       return { type: EDIT_MESSAGE.asset, requestId, url };
+    }
+    case EDIT_MESSAGE.saved: {
+      const { changeId } = data;
+      return isId(changeId) ? { type: EDIT_MESSAGE.saved, changeId } : null;
+    }
+    case EDIT_MESSAGE.rejected: {
+      const { changeId, reason, props } = data;
+      if (!isId(changeId) || typeof reason !== "string" || !isProps(props)) return null;
+      return { type: EDIT_MESSAGE.rejected, changeId, reason, props };
     }
     default:
       return null;
@@ -80,11 +95,13 @@ export function parseEditorMessage(data: unknown): EditorToEditMessage | null {
 }
 
 /**
- * Why `value` can't go out as a `change` (`null` when it can): not a plain
- * object, carries `__resolveType`, isn't JSON, or is bigger than
- * {@link EDIT_MAX_CHANGE_BYTES}.
+ * Why `value` can't be a section's props on the wire (`null` when it can):
+ * not a plain object, carries `__resolveType`, isn't JSON, or is bigger than
+ * {@link EDIT_MAX_CHANGE_BYTES}. The page checks its `change` with it, and
+ * the props of the editor's `start` and `update` (a key order doesn't change
+ * the size, so this is the stable JSON's size too).
  */
-export function changeProblem(value: unknown): string | null {
+export function propsProblem(value: unknown): string | null {
   if (!isProps(value)) return "the props must be a plain object without __resolveType";
   let json: string;
   try {
@@ -96,6 +113,14 @@ export function changeProblem(value: unknown): string | null {
     return `the props are bigger than ${EDIT_MAX_CHANGE_BYTES} bytes`;
   }
   return null;
+}
+
+let changeCount = 0;
+
+/** A `changeId`: unique in the page's session, at most 64 characters. */
+export function newChangeId(): string {
+  changeCount += 1;
+  return `c${changeCount.toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 /** The DOM node the editor's wireframe aligned to section `sectionIndex`. */

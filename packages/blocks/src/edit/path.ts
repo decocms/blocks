@@ -5,10 +5,16 @@
 
 type PathSegment = string | number;
 
-/** `path` split into keys and array indexes, or `null` when it isn't a valid path. */
+/** The largest list index a path may name: a `setPath` past it would allocate a huge sparse array. */
+export const MAX_LIST_INDEX = 10_000;
+
+/**
+ * `path` split into keys and array indexes, or `null` when it isn't a valid
+ * path (or names an index above {@link MAX_LIST_INDEX}).
+ */
 export function parsePath(path: string): PathSegment[] | null {
   const segments: PathSegment[] = [];
-  const pattern = /([^.[\]]+)|\[(\d+)\]/y;
+  const pattern = /([^.[\]]+)|\[(\d{1,5})\]/y;
   let at = 0;
   while (at < path.length) {
     if (segments.length > 0 && path[at] === ".") {
@@ -18,6 +24,7 @@ export function parsePath(path: string): PathSegment[] | null {
     pattern.lastIndex = at;
     const match = pattern.exec(path);
     if (!match) return null;
+    if (match[2] !== undefined && Number(match[2]) > MAX_LIST_INDEX) return null;
     segments.push(match[2] !== undefined ? Number(match[2]) : match[1]);
     at = pattern.lastIndex;
     if (at < path.length && path[at] !== "." && path[at] !== "[") return null;

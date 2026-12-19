@@ -19,7 +19,7 @@
  *   the loaders (`router.invalidate()`), with React still attached, instead
  *   of replacing the document;
  * - with `views` (the site's view registry), `EditHost` from
- *   `@decocms/blocks/edit`: framed by one of the same origins, a section
+ *   `@decocms/blocks/edit/react`: framed by one of the same origins, a section
  *   whose view has an `Edit` is edited in place in the editor's preview (the
  *   site renders each section through `EditableSection`); the page's
  *   location comes from the router. Without `views`, nothing of it renders;
@@ -34,7 +34,7 @@
  * for the bridge, the badge and the draft they read (and, with `views`,
  * editing in the preview).
  */
-import { EditHost } from "@decocms/blocks/edit";
+import { EditHost } from "@decocms/blocks/edit/react";
 import { DraftBadge, StudioChannel } from "@decocms/blocks/preview";
 import { HeadContent, Outlet, ScriptOnce, Scripts, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -190,7 +190,7 @@ export interface DecoPreviewProps {
   studioOrigins?: readonly string[];
   /**
    * The site's view registry (block type → `{ default, Edit? }`). With it,
-   * the page mounts `EditHost` from `@decocms/blocks/edit` (trusting the
+   * the page mounts `EditHost` from `@decocms/blocks/edit/react` (trusting the
    * same Studio origins as the channel), and the deco Editor edits a section
    * whose entry has an `Edit` (`defineEdit`) in place, in its preview. The
    * site renders each section through `EditableSection`. Without it, nothing
@@ -262,7 +262,7 @@ export interface DecoDocumentProps {
   studioOrigins?: readonly string[];
   /**
    * The site's view registry (block type → `{ default, Edit? }`). With it,
-   * the page mounts `EditHost` from `@decocms/blocks/edit` (trusting the
+   * the page mounts `EditHost` from `@decocms/blocks/edit/react` (trusting the
    * same Studio origins as the channel), and the deco Editor edits a section
    * whose entry has an `Edit` (`defineEdit`) in place, in its preview. The
    * site renders each section through `EditableSection`. Without it, nothing

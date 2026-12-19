@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EDIT_MAX_CHANGE_BYTES } from "../protocol/edit.ts";
-import { changeProblem, parseEditorMessage, sectionSelector } from "./messages.ts";
+import { newChangeId, parseEditorMessage, propsProblem, sectionSelector } from "./messages.ts";
 
 const start = {
   type: "deco:edit:start",
@@ -14,6 +14,12 @@ const start = {
 };
 
 describe("the editor's messages, as the page reads them", () => {
+  it("newChangeId is unique and at most 64 characters", () => {
+    const ids = Array.from({ length: 100 }, newChangeId);
+    expect(new Set(ids).size).toBe(100);
+    for (const id of ids) expect(id).toMatch(/^.{1,64}$/);
+  });
+
   it("a valid start parses", () => {
     expect(parseEditorMessage(start)).toEqual(start);
   });
@@ -69,6 +75,13 @@ describe("the editor's messages, as the page reads them", () => {
     expect(parseEditorMessage({ type: "deco:edit:stop", extra: 1 })).toEqual({
       type: "deco:edit:stop",
     });
+    expect(parseEditorMessage({ type: "deco:edit:stop", sectionIndex: 2 })).toEqual({
+      type: "deco:edit:stop",
+      sectionIndex: 2,
+    });
+    expect(parseEditorMessage({ type: "deco:edit:stop", sectionIndex: -1 })).toEqual({
+      type: "deco:edit:stop",
+    });
     expect(parseEditorMessage({ type: "deco:edit:asset", requestId: "r", url: null })).toEqual({
       type: "deco:edit:asset",
       requestId: "r",
@@ -89,17 +102,43 @@ describe("the editor's messages, as the page reads them", () => {
     }
   });
 
-  it("changeProblem lets plain JSON props through and stops the rest", () => {
-    expect(changeProblem({ title: "T", posts: [] })).toBeNull();
-    expect(changeProblem({})).toBeNull();
-    expect(changeProblem([])).toBeTruthy();
-    expect(changeProblem(null)).toBeTruthy();
-    expect(changeProblem({ __resolveType: "x" })).toBeTruthy();
+  it("saved and rejected parse; a bad changeId, reason or props drops them", () => {
+    expect(parseEditorMessage({ type: "deco:edit:saved", changeId: "c1" })).toEqual({
+      type: "deco:edit:saved",
+      changeId: "c1",
+    });
+    const rejected = {
+      type: "deco:edit:rejected",
+      changeId: "c1",
+      reason: "Unknown key",
+      props: { title: "A" },
+    };
+    expect(parseEditorMessage(rejected)).toEqual(rejected);
+    for (const patch of [
+      { changeId: "" },
+      { changeId: "x".repeat(65) },
+      { changeId: 1 },
+      { reason: undefined },
+      { props: null },
+      { props: [] },
+      { props: { __resolveType: "x" } },
+    ]) {
+      expect(parseEditorMessage({ ...rejected, ...patch }), JSON.stringify(patch)).toBeNull();
+    }
+    expect(parseEditorMessage({ type: "deco:edit:saved" })).toBeNull();
+  });
+
+  it("propsProblem lets plain JSON props through and stops the rest", () => {
+    expect(propsProblem({ title: "T", posts: [] })).toBeNull();
+    expect(propsProblem({})).toBeNull();
+    expect(propsProblem([])).toBeTruthy();
+    expect(propsProblem(null)).toBeTruthy();
+    expect(propsProblem({ __resolveType: "x" })).toBeTruthy();
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
-    expect(changeProblem(cyclic)).toBeTruthy();
-    expect(changeProblem({ big: "x".repeat(EDIT_MAX_CHANGE_BYTES) })).toBeTruthy();
-    expect(changeProblem({ big: "x".repeat(EDIT_MAX_CHANGE_BYTES - 20) })).toBeNull();
+    expect(propsProblem(cyclic)).toBeTruthy();
+    expect(propsProblem({ big: "x".repeat(EDIT_MAX_CHANGE_BYTES) })).toBeTruthy();
+    expect(propsProblem({ big: "x".repeat(EDIT_MAX_CHANGE_BYTES - 20) })).toBeNull();
   });
 
   it("sectionSelector names the key and the index, quoted", () => {

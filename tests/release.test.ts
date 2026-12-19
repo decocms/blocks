@@ -83,6 +83,7 @@ const PEER: Record<string, string> = {
 /** The first @decocms/blocks release with each subpath a package may import. */
 const BLOCKS_API_SINCE: Record<string, string> = {
   "@decocms/blocks/edit": "8.33.0",
+  "@decocms/blocks/edit/react": "8.33.0",
   "@decocms/blocks/experiments": "8.6.0",
   "@decocms/blocks/metrics": "8.5.0",
   "@decocms/blocks/telemetry": "8.21.0",
@@ -451,7 +452,7 @@ describe("scripts/sync-versions.mjs", () => {
     expect(readManifest("blocks", root).version).toBe("0.0.0");
   });
 
-  it("refuses the release before @decocms/blocks/edit for the TanStack binding alone", () => {
+  it("refuses the release before @decocms/blocks/edit/react for the TanStack binding alone", () => {
     const root = copyManifests();
     const r = sync(root, "8.32.0");
     expect(r.status).toBe(1);

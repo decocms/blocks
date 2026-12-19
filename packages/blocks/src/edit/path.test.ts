@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getPath, parsePath, setPath } from "./path.ts";
+import { getPath, MAX_LIST_INDEX, parsePath, setPath } from "./path.ts";
 
 describe("field paths", () => {
   it("parsePath reads dot and bracket segments", () => {
@@ -25,6 +25,15 @@ describe("field paths", () => {
     ]) {
       expect(parsePath(path), path).toBeNull();
     }
+  });
+
+  it("parsePath caps list indexes at 10 000", () => {
+    expect(MAX_LIST_INDEX).toBe(10_000);
+    expect(parsePath("posts[10000].title")).toEqual(["posts", 10_000, "title"]);
+    for (const path of ["posts[10001]", "posts[99999]", "posts[123456789]", "a[0][1e9]"]) {
+      expect(parsePath(path), path).toBeNull();
+    }
+    expect(() => setPath({ posts: [] }, "posts[4294967295]", 1)).toThrow();
   });
 
   it("getPath reads nested values and misses cleanly", () => {

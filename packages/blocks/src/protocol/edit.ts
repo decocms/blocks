@@ -24,6 +24,10 @@
  *    when the latest `start` listed {@link EDIT_CAPABILITY}`.pickAsset` and
  *    isn't read-only), which the editor answers with one `asset` of the same
  *    `requestId`, as it does for a site widget.
+ * 5. When the latest `start` listed {@link EDIT_CAPABILITY}`.changeAck`, each
+ *    `change` carries a `changeId` and the section's `manifestKey`, and the
+ *    editor answers it with `saved`, or with `rejected` and the section's
+ *    accepted props, which the page shows again.
  *
  * Trust, on both sides: exact origins, and the window the message came from.
  * The page accepts a message only from `window.parent` at exactly one of the
@@ -56,12 +60,21 @@ export const EDIT_MESSAGE = Object.freeze({
   pickAsset: "deco:edit:pick-asset",
   /** editor → page, the answer to one `pick-asset` */
   asset: "deco:edit:asset",
+  /** editor → page, a `change` with a `changeId` was accepted (only with {@link EDIT_CAPABILITY}`.changeAck`) */
+  saved: "deco:edit:saved",
+  /** editor → page, a `change` with a `changeId` was dropped; carries the section's accepted props */
+  rejected: "deco:edit:rejected",
 } as const);
 
 /** What an editor can do for the page, listed in `start`'s `capabilities`. */
 export const EDIT_CAPABILITY = Object.freeze({
   /** The editor answers `pick-asset` with `asset`. */
   pickAsset: "pick-asset",
+  /**
+   * The editor answers each `change` that carries a `changeId` with `saved`
+   * or `rejected`; the page sends `changeId` and `manifestKey` only then.
+   */
+  changeAck: "change-ack",
 } as const);
 
 /** The kinds of asset the page can ask the editor to pick, `pick-asset`'s `accept`. */
@@ -70,7 +83,10 @@ export const EDIT_ASSET_KINDS = Object.freeze(["image", "video", "file"] as cons
 /** One of {@link EDIT_ASSET_KINDS}. */
 export type EditAssetKind = (typeof EDIT_ASSET_KINDS)[number];
 
-/** The editor drops a `change` bigger than this (bytes of JSON); the page doesn't send one. */
+/**
+ * The editor drops a `change` bigger than this (bytes of JSON); the page
+ * doesn't send one, and refuses a `start` or `update` whose props are bigger.
+ */
 export const EDIT_MAX_CHANGE_BYTES = 1024 * 1024;
 
 /** The attribute a section's DOM node carries with its block type. */
@@ -121,9 +137,14 @@ export interface EditUpdateMessage {
   props: EditSectionProps;
 }
 
-/** Editor → page: the edit is over; render the normal component again. */
+/**
+ * Editor → page: the edit is over; render the normal component again. A
+ * `sectionIndex`, when the editor names one, that isn't a pending change's
+ * drops that change instead of sending it.
+ */
 export interface EditStopMessage {
   type: "deco:edit:stop";
+  sectionIndex?: number;
 }
 
 /** Page → editor: the section's whole new props. */
@@ -132,6 +153,15 @@ export interface EditChangeMessage {
   sectionIndex: number;
   /** Without `__resolveType`; the editor keeps the section's own. */
   value: EditSectionProps;
+  /**
+   * 1 to 64 characters, unique in the page's session; sent, with
+   * `manifestKey`, only when the latest `start` listed
+   * {@link EDIT_CAPABILITY}`.changeAck`. The editor answers it with one
+   * `saved` or `rejected`.
+   */
+  changeId?: string;
+  /** The section's block type, as in `start`: a change for another section is rejected. */
+  manifestKey?: string;
 }
 
 /** Page → editor: the page can't edit that section (no node in the page, no `Edit`, `Edit` crashed). */
@@ -139,6 +169,28 @@ export interface EditErrorMessage {
   type: "deco:edit:error";
   sectionIndex: number;
   message: string;
+  /** The section's block type, as in `start`. */
+  manifestKey?: string;
+}
+
+/** Editor → page: the `change` with this `changeId` was accepted and saved as the side form saves. */
+export interface EditSavedMessage {
+  type: "deco:edit:saved";
+  changeId: string;
+}
+
+/**
+ * Editor → page: the `change` with this `changeId` was dropped (schema, size,
+ * wrong section, read-only, no edit in progress). The page shows `props`
+ * again, forgets its unsent edit, and shows `reason` briefly.
+ */
+export interface EditRejectedMessage {
+  type: "deco:edit:rejected";
+  changeId: string;
+  /** A short text for the person. */
+  reason: string;
+  /** The section's accepted props, without `__resolveType`. */
+  props: EditSectionProps;
 }
 
 /** Page → editor: open the editor's asset picker (the site widgets' `pick-asset` rules). */
@@ -170,4 +222,6 @@ export type EditorToEditMessage =
   | EditStartMessage
   | EditUpdateMessage
   | EditStopMessage
-  | EditAssetMessage;
+  | EditAssetMessage
+  | EditSavedMessage
+  | EditRejectedMessage;

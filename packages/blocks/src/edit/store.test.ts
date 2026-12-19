@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditToEditorMessage } from "../protocol/edit.ts";
-import { CHANGE_DEBOUNCE_MS, EditStore, editStore } from "./store.ts";
+import { CHANGE_DEBOUNCE_MS, EditStore, getEditStore } from "./store.ts";
 
 const element = {} as Element;
 const session = {
@@ -15,7 +15,8 @@ const session = {
 
 function setup() {
   const sent: EditToEditorMessage[] = [];
-  const store = new EditStore();
+  let ids = 0;
+  const store = new EditStore(() => `id${++ids}`);
   store.connect({ send: (message) => sent.push(message), pickAsset: async () => "/a.png" });
   return { store, sent };
 }
@@ -29,10 +30,18 @@ afterEach(() => {
 });
 
 describe("the edit store", () => {
-  it("is one per page, on globalThis", () => {
-    expect((globalThis as Record<symbol, unknown>)[Symbol.for("decocms.blocks.edit.store")]).toBe(
-      editStore,
-    );
+  it("is one per page, on globalThis, made on first use", () => {
+    const key = Symbol.for("decocms.blocks.edit.store");
+    const slot = globalThis as Record<symbol, unknown>;
+    const before = slot[key];
+    delete slot[key];
+    try {
+      const store = getEditStore();
+      expect(slot[key]).toBe(store);
+      expect(getEditStore()).toBe(store);
+    } finally {
+      slot[key] = before;
+    }
   });
 
   it("a change re-renders at once and is sent once, debounced", () => {
@@ -163,9 +172,149 @@ describe("the edit store", () => {
     const { store, sent } = setup();
     store.begin(session);
     store.fail("boom");
-    expect(sent).toEqual([{ type: "deco:edit:error", sectionIndex: 2, message: "boom" }]);
+    expect(sent).toEqual([
+      { type: "deco:edit:error", sectionIndex: 2, message: "boom", manifestKey: "journal-cards" },
+    ]);
     expect(store.getSnapshot()).toBeNull();
     store.fail("again");
     expect(sent, "no session, nothing to report").toHaveLength(1);
+  });
+
+  it("a pending change is dropped, never sent, when an update or a stop names another index", () => {
+    const { store, sent } = setup();
+    store.begin(session);
+    store.change({ title: "Stale" });
+    store.replaceProps(3, { title: "Moved" });
+    vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS * 2);
+    store.flush();
+    expect(sent).toEqual([]);
+    store.change({ title: "Again" });
+    store.end(4);
+    expect(sent).toEqual([]);
+    expect(store.getSnapshot()).toBeNull();
+    // A stop for the same index (or none) sends it.
+    store.begin(session);
+    store.change({ title: "Kept" });
+    store.end(2);
+    expect(sent).toEqual([{ type: "deco:edit:change", sectionIndex: 2, value: { title: "Kept" } }]);
+  });
+
+  it("a stale pending change doesn't make a re-start keep the local props", () => {
+    const { store } = setup();
+    store.begin(session);
+    store.change({ title: "Stale" });
+    store.replaceProps(3, { title: "Moved" });
+    store.begin({ ...session, props: { title: "Editor" } });
+    expect(store.getSnapshot()?.props).toEqual({ title: "Editor" });
+  });
+});
+
+describe("acknowledged changes (change-ack)", () => {
+  const acked = { ...session, capabilities: ["pick-asset", "change-ack"] };
+
+  it("an old editor (no change-ack) gets the old shape", () => {
+    const { store, sent } = setup();
+    store.begin({ ...session, capabilities: ["pick-asset"] });
+    store.change({ title: "B" });
+    store.flush();
+    expect(sent).toEqual([{ type: "deco:edit:change", sectionIndex: 2, value: { title: "B" } }]);
+  });
+
+  it("each change carries a new changeId and the section's manifestKey", () => {
+    const { store, sent } = setup();
+    store.begin(acked);
+    store.change({ title: "B" });
+    store.flush();
+    store.change({ title: "C" });
+    store.end();
+    expect(sent).toEqual([
+      {
+        type: "deco:edit:change",
+        sectionIndex: 2,
+        value: { title: "B" },
+        changeId: "id1",
+        manifestKey: "journal-cards",
+      },
+      {
+        type: "deco:edit:change",
+        sectionIndex: 2,
+        value: { title: "C" },
+        changeId: "id2",
+        manifestKey: "journal-cards",
+      },
+    ]);
+  });
+
+  it("the default changeIds are unique and at most 64 characters", () => {
+    const sent: EditToEditorMessage[] = [];
+    const store = new EditStore();
+    store.connect({ send: (m) => sent.push(m), pickAsset: async () => null });
+    store.begin(acked);
+    for (let i = 0; i < 50; i++) {
+      store.change({ title: String(i) });
+      store.flush();
+    }
+    const ids = sent.map((m) => (m as { changeId: string }).changeId);
+    expect(new Set(ids).size).toBe(50);
+    for (const id of ids) expect(id).toMatch(/^.{1,64}$/);
+  });
+
+  it("rejected: the editor's props come back, the unsent edit and the edited mark go, the reason shows", () => {
+    const { store, sent } = setup();
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.begin(acked);
+    store.change({ title: "Bad" });
+    store.flush();
+    store.change({ title: "Worse" }); // unsent when the answer comes
+    store.rejected("id1", "Unknown key", { title: "A" });
+    expect(store.getSnapshot()).toMatchObject({
+      props: { title: "A" },
+      rejection: { reason: "Unknown key" },
+    });
+    vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS * 2);
+    expect(sent, "the unsent edit is dropped").toHaveLength(1);
+    // A re-start takes the editor's props: nothing rejected is kept.
+    store.begin({ ...acked, props: { title: "Saved" } });
+    expect(store.getSnapshot()?.props).toEqual({ title: "Saved" });
+    // An update applies again (nothing unsent).
+    store.replaceProps(2, { title: "Side form" });
+    expect(store.getSnapshot()?.props).toEqual({ title: "Side form" });
+  });
+
+  it("rejected for a section no longer in edit only forgets the change", () => {
+    const { store } = setup();
+    store.begin(acked);
+    store.change({ title: "Bad" });
+    store.flush();
+    store.begin({ ...acked, sectionIndex: 5, element: {} as Element, props: { x: 1 } });
+    store.change({ x: 2 });
+    store.rejected("id1", "Unknown key", { title: "A" });
+    expect(store.getSnapshot()).toMatchObject({
+      sectionIndex: 5,
+      props: { x: 2 },
+      rejection: null,
+    });
+  });
+
+  it("rejected for the same section after a stop and a new start still puts the editor's props back", () => {
+    const { store } = setup();
+    store.begin(acked);
+    store.change({ title: "Bad" });
+    store.end();
+    store.begin({ ...acked, props: { title: "Bad" } });
+    store.rejected("id1", "Schema", { title: "A" });
+    expect(store.getSnapshot()?.props).toEqual({ title: "A" });
+  });
+
+  it("saved and unknown or repeated answers change nothing", () => {
+    const { store } = setup();
+    store.begin(acked);
+    store.change({ title: "B" });
+    store.flush();
+    store.saved("id1");
+    store.rejected("id1", "late", { title: "A" });
+    store.rejected("nope", "forged", { title: "A" });
+    expect(store.getSnapshot()).toMatchObject({ props: { title: "B" }, rejection: null });
   });
 });

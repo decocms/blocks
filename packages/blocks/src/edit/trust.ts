@@ -1,7 +1,7 @@
 /**
- * Whom a page framed by the deco Editor talks to, shared by the site widgets'
- * host (`WidgetHost.tsx`) and the page's side of editing a section in the
- * preview (`../edit/EditHost.tsx`). The rules are the Studio channel's:
+ * Whom a page framed by the deco Editor talks to, shared by the page's side of
+ * editing a section in the preview (`./channel.ts`) and the site widgets'
+ * host (`../widget/WidgetHost.tsx`). The rules are the Studio channel's:
  * exact origins only (the binding's `studioOrigins()`, read by
  * `exactOrigins` of `../v8/preview/origins.ts`), the parent window only, and
  * once an editor is bound, its origin alone. Pure, so they are tested
