@@ -174,6 +174,8 @@ export class TelemetryPipeline {
   #spans: (SpanInput & { spanId: string })[] = [];
   #windowStart = Date.now();
   #scheduled = false;
+  /** When the last measurement arrived (epoch ms; -Infinity before the first). */
+  #lastMeasured = Number.NEGATIVE_INFINITY;
   #sending = new Set<Promise<void>>();
 
   constructor(destination: Destination) {
@@ -516,17 +518,28 @@ export class TelemetryPipeline {
   }
 
   #schedule(): void {
+    const now = Date.now();
+    // An isolate with no measurement for a whole window may see no further
+    // request, so only then is a request asked to wait the window out.
+    const idle = now - this.#lastMeasured >= FLUSH_MS;
+    this.#lastMeasured = now;
     if (this.#scheduled) return;
-    this.#scheduled = true;
     if (!hasBackgroundHook()) {
+      this.#scheduled = true;
       later(FLUSH_MS, () => {
         this.#scheduled = false;
         void this.flush();
       });
       return;
     }
-    // Keep the batch window inside the host's background promise (Workers:
-    // waitUntil), so even one request exports without a later measurement.
+    // On Workers a background task holding a timer keeps its request alive
+    // (wall time, the request span, Cloudflare's own duration) until the timer
+    // ends. A busy isolate's batch leaves with the first measurement after its
+    // window closes, so no request there waits. A cold or idle isolate keeps
+    // the window inside the host's background promise (waitUntil), so even
+    // one request exports without a later measurement.
+    if (!idle && now - this.#windowStart < FLUSH_MS) return;
+    this.#scheduled = true;
     runInBackground(async () => {
       const remaining = Math.min(FLUSH_MS, FLUSH_MS - (Date.now() - this.#windowStart));
       if (remaining > 0) await new Promise<void>((resolve) => later(remaining, resolve));
