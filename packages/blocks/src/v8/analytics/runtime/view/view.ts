@@ -45,6 +45,9 @@ export interface ViewData {
   grid?: { fixed: number | boolean; xb: number; yb: number; clicks: number | string }[];
   /** hmScroll rows. */
   depth?: { depth: number; views: number | string }[];
+  /** hmScrollPx rows. When present, scroll reach is drawn in pixels over the page as rendered,
+   *  "load more" included, instead of as a share of a page height. */
+  depthPx?: { px: number; views: number | string }[];
   /** hmAttention rows. */
   attention?: { band: number; ds: number | string }[];
   /** hmSections rows. */
@@ -137,6 +140,8 @@ export function startView(win: Window = window) {
     baseH = 0;
   /** The height scroll reach and attention are drawn over. */
   const measuredH = () => (baseH && baseH < docH ? baseH : docH);
+  /** Reach in pixels, from the last draw; null when the data has none. */
+  let pxReach: ReturnType<typeof H.reachPx> = null;
   let blocks: { key: string; y: number; h: number }[] = [];
 
   /** Hash every element of the live page: any element can be an anchor (a click on plain text
@@ -213,8 +218,7 @@ export function startView(win: Window = window) {
     d.appendChild(s);
     marks.appendChild(d);
   }
-  function bands(values: ArrayLike<number>, ramp: string) {
-    const mh = measuredH();
+  function bands(values: ArrayLike<number>, ramp: string, mh = measuredH()) {
     wash.style.height = `${mh}px`;
     if (mh < docH) {
       const past = mk("__past");
@@ -271,6 +275,7 @@ export function startView(win: Window = window) {
       (d.depth ?? []).map((r) => [n(r.depth), n(r.views)]),
       views,
     );
+    pxReach = H.reachPx((d.depthPx ?? []).map((r) => [n(r.px), n(r.views)]));
     let legend: number[] = [];
 
     if (d.mode === "clicks") {
@@ -313,6 +318,26 @@ export function startView(win: Window = window) {
         zone.appendChild(chip);
         zone.dataset.key = `sec:${sec}`;
         marks.appendChild(zone);
+      }
+    } else if (d.mode === "scroll" && pxReach) {
+      // Pixels need no measured height: every row of the page as it is now, a page two loaded
+      // through interact included, has its own reach.
+      const px = pxReach,
+        steps = Math.min(600, Math.max(100, Math.ceil(docH / 50)));
+      bands(
+        Array.from({ length: steps }, (_, i) => px.at(((i + 0.5) / steps) * docH)),
+        ramp,
+        docH,
+      );
+      if (d.avgFold)
+        line(
+          (d.avgFold / 100) * measuredH(),
+          `Dobra média, ${Math.round(d.avgFold)}% da página`,
+          "fold",
+        );
+      for (const s of [0.75, 0.5, 0.25]) {
+        const at = px.deepest(s);
+        if (at < docH) line(at, `${Math.round(s * 100)}% chegaram até aqui`, "reach");
       }
     } else if (d.mode === "scroll") {
       bands(
@@ -357,9 +382,11 @@ export function startView(win: Window = window) {
             clicks: clicksBy.get(key) ?? 0,
             reach: s
               ? n(s.reach_pct) / 100
-              : d.depth?.length && b.y < measuredH()
-                ? reach[Math.min(100, Math.floor((b.y / measuredH()) * 100))]
-                : null,
+              : pxReach
+                ? pxReach.at(b.y)
+                : d.depth?.length && b.y < measuredH()
+                  ? reach[Math.min(100, Math.floor((b.y / measuredH()) * 100))]
+                  : null,
             seconds: s ? n(s.avg_s) : null,
           },
         ];
@@ -518,6 +545,17 @@ export function startView(win: Window = window) {
       mraf = win.requestAnimationFrame(() => {
         mraf = 0;
         const y = ev.clientY + win.scrollY;
+        if (data!.mode === "scroll" && pxReach) {
+          post({
+            t: "hover",
+            key: null,
+            x: ev.clientX,
+            y: ev.clientY,
+            pct: docH ? Math.min(1, y / docH) : 0,
+            reach: pxReach.at(y),
+          });
+          return;
+        }
         if (data!.mode === "scroll" || data!.mode === "attention") {
           const mh = measuredH();
           // Past the measured page there is no reach to report.
