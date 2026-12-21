@@ -11,9 +11,10 @@
  *   save is code's `telemetry.defaults`, else the built-in 0.05 and 0. The CMS reads it outside any request, when the
  *   release changes and then at most once a minute.
  * - Metrics are aggregated in memory (delta histograms); failure logs and traces
- *   are sampled. Batches leave in the background (after the response on
- *   Workers, on an unref'd timer elsewhere); a send that fails is retried
- *   once on 429/502/503/504 and otherwise dropped.
+ *   are sampled. Batches leave in the background: on Workers (or with a
+ *   host's hook) with the first measurement after the batch window, never
+ *   waiting for it; on an unref'd timer elsewhere. A send that fails is
+ *   retried once on 429/502/503/504 and otherwise dropped.
  * - Everything is scrubbed before encoding: no query strings, tokens,
  *   cookies or authorization values.
  */
@@ -27,6 +28,7 @@ import type { CMSError, Telemetry, TelemetryConfig } from "./types.ts";
 const HOSTED_TELEMETRY_ENDPOINT = "https://otel.decocms.com";
 
 const SINK = Symbol.for("decocms.blocks.telemetry");
+/** The batch window: how long measurements gather before they're sent. */
 const FLUSH_MS = 10_000;
 const MAX_LOGS = 200;
 /** Info events (`event()`) kept per batch, apart from the error logs. */
@@ -173,6 +175,8 @@ export class TelemetryPipeline {
   #drains = new Set<() => void>();
   #spans: (SpanInput & { spanId: string })[] = [];
   #windowStart = Date.now();
+  /** Whether a batch was taken yet: a cold isolate's first one leaves at once. */
+  #flushed = false;
   #scheduled = false;
   #sending = new Set<Promise<void>>();
 
@@ -375,6 +379,7 @@ export class TelemetryPipeline {
     const now = Date.now();
     const start = this.#windowStart;
     this.#windowStart = now;
+    this.#flushed = true;
     const histograms = [...this.#histograms.values()];
     const logs = [...this.#logs, ...this.#events];
     const spans = this.#spans;
@@ -525,13 +530,20 @@ export class TelemetryPipeline {
       });
       return;
     }
-    // Keep the batch window inside the host's background promise (Workers:
-    // waitUntil), so even one request exports without a later measurement.
+    // The host's background promise (Workers: waitUntil) keeps the request's
+    // invocation open until it settles, so the task never waits out the
+    // window: the batch leaves now if its window is over (a cold isolate's
+    // first batch, or one a wall clock moved back on, at once); otherwise it
+    // stays in memory and the next measurement's task checks again. An
+    // isolate evicted before that loses at most one window of measurements,
+    // as with v7's per-request flush and its cooldown.
     runInBackground(async () => {
-      const remaining = Math.min(FLUSH_MS, FLUSH_MS - (Date.now() - this.#windowStart));
-      if (remaining > 0) await new Promise<void>((resolve) => later(remaining, resolve));
-      // Measurements during the send must be able to schedule their own batch.
+      // What this turn records too (a failed call's metric, log and span) joins the batch.
+      await Promise.resolve();
+      // From here a measurement, even one during the send, schedules its own task.
       this.#scheduled = false;
+      const age = Date.now() - this.#windowStart;
+      if (this.#flushed && age >= 0 && age < FLUSH_MS) return;
       await this.flush();
     });
   }

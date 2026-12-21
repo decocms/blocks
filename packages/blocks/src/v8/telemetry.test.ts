@@ -22,8 +22,10 @@ const BACKGROUND_HOOK = Symbol.for("decocms.blocks.background");
 
 /** Background tasks a binding would run after the response; the test runs them on demand. */
 let tasks: (() => Promise<void>)[] = [];
-/** Milliseconds added to Date.now(): batches leave only once they're 10 s old. */
+/** Milliseconds added to Date.now(): a batch leaves once it's 10 s old (an isolate's first at once). */
 let clock = 0;
+/** The real timer, before any test spies on or fakes it. */
+const realSetTimeout = globalThis.setTimeout;
 
 beforeEach(() => {
   resetForTests();
@@ -47,6 +49,24 @@ async function runBackground(): Promise<void> {
   while (tasks.length > 0) {
     clock += 10_000;
     await Promise.all(tasks.splice(0).map((task) => task()));
+  }
+}
+
+/** Runs the queued tasks now, as Workers' waitUntil does, with no clock time passing. */
+async function runTasks(): Promise<void> {
+  await Promise.all(tasks.splice(0).map((task) => task()));
+}
+
+/** Whether `work` settles within `ms` of real time: a task waiting out a batch window doesn't. */
+async function settlesWithin(work: Promise<unknown>, ms = 1_000): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = realSetTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([work.then(() => true as const), late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -672,21 +692,22 @@ describe("warning and error logs over OTLP", () => {
     });
   });
 
-  it("keeps logs recorded after a manual flush while the host task is waiting", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
+  it("keeps a log recorded after a manual flush for the next batch, not the one before", async () => {
     await withLogCollector(async (pipeline, payloads) => {
-      pipeline.error("before manual flush", {});
-      const background = Promise.all(tasks.splice(0).map((task) => task()));
-      await vi.advanceTimersByTimeAsync(5_000);
-      await pipeline.flush();
+      pipeline.error("first batch", {});
+      await runTasks(); // a cold isolate's first batch leaves at once
+      clock += 5_000;
+      await pipeline.flush(); // nothing new: sends nothing, and starts a new window
       pipeline.warn("after manual flush", {});
-      expect(tasks).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(5_000);
-      await background;
+      await runTasks(); // the window just started: kept in memory
+      expect(wireLogs(payloads).map((log) => log.body.stringValue)).toEqual(["first batch"]);
+      clock += 10_000;
+      pipeline.error("next request", {});
+      await runTasks();
       expect(wireLogs(payloads).map((log) => log.body.stringValue)).toEqual([
-        "before manual flush",
+        "first batch",
         "after manual flush",
+        "next request",
       ]);
       expect(payloads).toHaveLength(2);
     });
@@ -760,59 +781,45 @@ describe("sending", () => {
     await expect(runBackground()).resolves.toBeUndefined();
   });
 
-  it("with a binding's hook, requests share a batch that leaves after 10 s without another request", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
+  it("with a binding's hook, no task waits for the batch window: the first measurement after it carries the batch", async () => {
     const { sent } = collector();
+    const timers = vi.spyOn(globalThis, "setTimeout");
     createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
-    await vi.advanceTimersByTimeAsync(10_000); // the first batch window is already open
-    await upstream("https://search.example/q");
-    await Promise.all(tasks.splice(0).map((task) => task()));
+    /** One request's measurement, its task run at once (as waitUntil does) and settling promptly. */
+    const request = async () => {
+      await upstream("https://search.example/q");
+      expect(tasks).toHaveLength(1);
+      expect(await settlesWithin(runTasks())).toBe(true);
+    };
+
+    await request(); // a cold isolate: its first batch leaves at once
     expect(sent).toHaveLength(1);
 
-    await upstream("https://search.example/q"); // the next request, same window
-    const background = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(5_000);
-    await upstream("https://search.example/q");
-    expect(tasks).toHaveLength(0);
+    clock += 5_000;
+    await request(); // inside the window: kept in memory, nothing sent, nothing waiting
+    await request();
     expect(sent).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    await background;
+    clock += 5_000;
+    await request(); // the window is over: this request's task sends the batch, its own point included
     expect(sent).toHaveLength(2);
     const point =
       sent[1]?.body.resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints[0];
-    expect(point.count).toBe("2");
+    expect(point.count).toBe("3");
+    // No timer anywhere: nothing slept inside the host's background promise.
+    expect(timers).not.toHaveBeenCalled();
   });
 
-  it("waits only the remaining batch window when the host starts its task late", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
+  it("with a binding's hook, a wall clock that moved back doesn't hold a batch", async () => {
     const { sent } = collector();
     createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
     await upstream("https://search.example/q");
-    await vi.advanceTimersByTimeAsync(4_000);
-    const background = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(5_999);
-    expect(sent).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
-    await background;
+    await runTasks();
     expect(sent).toHaveLength(1);
-  });
-
-  it("waits at most 10 s when the wall clock moves backwards before the host task starts", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
-    const { sent } = collector();
-    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
+    clock -= 5_000;
     await upstream("https://search.example/q");
-    vi.setSystemTime(-5_000);
-    const background = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(9_999);
-    expect(sent).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
-    await background;
-    expect(sent).toHaveLength(1);
+    await runTasks();
+    expect(sent).toHaveLength(2);
   });
 
   it("schedules a new log while the previous batch is still exporting", async () => {
@@ -913,9 +920,7 @@ describe("sending", () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   });
 
-  it("on Workers with no hook yet, waitUntil keeps a lone log alive through the batch window", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
+  it("on Workers with no hook yet, a cold isolate's lone failure leaves at once and waitUntil never waits for the window", async () => {
     // Exercise the automatic cloudflare:workers bootstrap, without a binding
     // installing the hook or another request arriving to trigger the export.
     delete (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK];
@@ -940,29 +945,38 @@ describe("sending", () => {
         provider: "acme-search",
         fetch: async () => new Response("{}", { status: 503 }),
       });
+      const timers = vi.spyOn(globalThis, "setTimeout");
       await workerUpstream("https://search.example/q");
-      // Importing cloudflare:workers completes asynchronously; advance no
-      // clock time while letting that bootstrap register its background task.
-      await vi.advanceTimersByTimeAsync(0);
-      expect(waitUntil).toHaveBeenCalledTimes(1);
-      let settled = false;
-      const background = Promise.all(queued.splice(0)).then(() => {
-        settled = true;
-      });
-      expect(fetch).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(9_999);
-      expect(settled).toBe(false);
-      expect(fetch).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await background;
-      expect(settled).toBe(true);
-      expect(waitUntil).toHaveBeenCalledTimes(1);
+      // Importing cloudflare:workers completes asynchronously.
+      await vi.waitFor(() => expect(waitUntil).toHaveBeenCalledTimes(1));
+      // The request's waitUntil settles once its batch is sent, not a window later.
+      expect(await settlesWithin(Promise.all(queued.splice(0)))).toBe(true);
+      expect(waitUntil).toHaveBeenCalledTimes(1); // the failure's metric, log (and span) share one task
       expect(fetch).toHaveBeenCalledTimes(2); // one metrics batch and one logs batch
       const logs = sent.filter((batch) => batch.url.endsWith("/v1/logs"));
       expect(logs).toHaveLength(1);
       expect(logs[0]?.body.resourceLogs[0].scopeLogs[0].logRecords).toMatchObject([
         { severityText: "ERROR", attributes: expect.any(Array) },
       ]);
+
+      // The next request, inside the window: its waitUntil settles at once, sending nothing yet.
+      clock += 1_000;
+      await workerUpstream("https://search.example/q");
+      expect(waitUntil).toHaveBeenCalledTimes(2);
+      expect(await settlesWithin(Promise.all(queued.splice(0)))).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      // The first request after the window sends both requests' measurements.
+      clock += 9_000;
+      await workerUpstream("https://search.example/q");
+      expect(waitUntil).toHaveBeenCalledTimes(3);
+      expect(await settlesWithin(Promise.all(queued.splice(0)))).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      const metrics = sent.filter((batch) => batch.url.endsWith("/v1/metrics"));
+      const point =
+        metrics[1]?.body.resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints[0];
+      expect(point.count).toBe("2");
+      expect(timers).not.toHaveBeenCalled();
     } finally {
       vi.doUnmock("cloudflare:workers");
       vi.resetModules();
