@@ -52,12 +52,24 @@ export function setInvokeActions(getter: () => Record<string, InvokeAction>) {
  */
 export function registerInvokeHandlers(
   handlers: Record<string, InvokeLoader | InvokeAction>,
-): void {
+): string[] {
+  const added: string[] = [];
   for (const [key, handler] of Object.entries(handlers)) {
     if (!handlerRegistry.has(key)) {
       handlerRegistry.set(key, handler);
+      added.push(key);
     }
   }
+  return added;
+}
+
+/**
+ * Remove one handler key. setupApps() uses it to drop only the keys it added
+ * itself, so handlers a site registered (before or after setupApps) survive a
+ * re-init.
+ */
+export function unregisterInvokeHandler(key: string): void {
+  handlerRegistry.delete(key);
 }
 
 /**
@@ -83,14 +95,22 @@ export function markAppServerOnlyKeys(keys: string[]): void {
 const isServerOnlyKey = isServerOnlyResolveType;
 
 /**
- * Clear all registered invoke handlers and the app-derived server-only marks
- * (setupApps() re-adds both). Marks a site registered via
+ * Clear the app-derived server-only marks. setupApps() calls this before it
+ * re-registers, then re-adds the marks. Marks a site registered via
  * registerServerOnlyInvokeKeys() are kept.
- * Called by setupApps() before re-registering on hot-reload.
+ */
+export function clearAppServerOnlyKeys(): void {
+  clearServerOnlyResolveTypes("app");
+}
+
+/**
+ * Clear ALL registered invoke handlers, site-registered ones included, and the
+ * app-derived server-only marks. For tests and full teardown; setupApps() no
+ * longer calls this (it removes only the keys it added).
  */
 export function clearInvokeHandlers(): void {
   handlerRegistry.clear();
-  clearServerOnlyResolveTypes("app");
+  clearAppServerOnlyKeys();
 }
 
 const JSON_HEADERS = { "Content-Type": "application/json" } as const;

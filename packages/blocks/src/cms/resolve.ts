@@ -680,6 +680,14 @@ export function unregisterCommerceLoader(key: string): void {
   delete commerceLoaders[key];
 }
 
+/**
+ * Exact-key lookup (no `.ts` fallback). setupApps() uses it to tell whether a
+ * key still holds the loader it registered or a site has overridden it since.
+ */
+export function getRegisteredCommerceLoader(key: string): CommerceLoader | undefined {
+  return commerceLoaders[key];
+}
+
 /** Clear all commerce loaders. Use with care — wipes site-registered entries too. */
 export function clearCommerceLoaders(): void {
   for (const key of Object.keys(commerceLoaders)) delete commerceLoaders[key];
