@@ -1,20 +1,22 @@
+import { hardSanitize } from "./hardSanitize";
+
 /**
- * Lightweight allowlist-based HTML sanitizer that works in both server (SSR)
- * and browser contexts without external dependencies.
+ * HTML sanitizer for CMS-provided rich-text, safe in both SSR and browser
+ * without external dependencies.
  *
- * Strips the most dangerous XSS vectors from CMS-provided HTML:
- *  - <script> and <style> blocks
- *  - Inline event-handler attributes (on*)
- *  - javascript: and data: protocol values in href/src/action attributes
+ * This is now a thin alias over the single, audited `hardSanitize`: one sink
+ * behind the stable export so every rich-text block (Paragraph, Heading, List,
+ * Callout, Checklist, Comparison, CardGroup, Steps) is covered identically. The
+ * previous lightweight regex missed mangled close tags (`</script/x>`) and
+ * slash-separated handlers (`<img/onerror=…>`), which were reflected-XSS
+ * primitives over the unauthenticated `/deco/render` surface.
+ *
+ * `hardSanitize` removes execution/navigation vectors while PRESERVING benign
+ * rich-text: allowlisted embeds (YouTube/Vimeo/Maps) and a safe inline-`style`
+ * subset survive, so this does not flatten existing content.
  */
 export function sanitizeHtml(raw: string | null | undefined): string {
-  if (!raw) return "";
-  return raw
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, "")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, "")
-    .replace(/\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\b(href|src|action)\s*=\s*"(?:javascript|data)[^"]*"/gi, '$1="#"')
-    .replace(/\b(href|src|action)\s*=\s*'(?:javascript|data)[^']*'/gi, "$1='#'");
+  return hardSanitize(raw);
 }
 
 /**

@@ -2,6 +2,7 @@ import { getSyncComponent } from "@decocms/blocks/cms/client";
 import { getBlogConfig } from "../client";
 import { CSS } from "../static/css";
 import type { BlogPost, Section } from "../types";
+import { hardSanitize } from "../utils/hardSanitize";
 
 export type Props = {
   post: BlogPost | null;
@@ -98,7 +99,7 @@ export default function Template({ post }: Props) {
             <img className="w-full rounded-2xl bg-cover" src={image} alt={alt ?? title} />
           </picture>
         )}
-        <div dangerouslySetInnerHTML={{ __html: content as string }} />
+        <div dangerouslySetInnerHTML={{ __html: hardSanitize(content as string) }} />
         <div className="content-sections">{sections?.map(renderSection)}</div>
       </div>
     </>
