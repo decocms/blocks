@@ -87,10 +87,13 @@ export function hardSanitize(raw: string | null | undefined): string {
 
   return (
     html
-      // Inline event handlers (onclick, onerror, …)
-      .replace(/\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      // Inline event handlers (onclick, onerror, …). The separator before the
+      // attribute is `[\s/]+`, not `\s+`: the HTML tokenizer treats `/` as an
+      // attribute-name separator, so `<img/onerror=alert(1)>` fires and a
+      // whitespace-only strip would miss it.
+      .replace(/[\s/]+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
       // srcdoc (smuggles an inline document into iframes) and inline styles
-      .replace(/\s+(srcdoc|style)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/[\s/]+(srcdoc|style)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
       // Neutralize dangerous protocols in url-bearing attributes. One pass handles
       // quoted and unquoted values identically: decode/normalize, then require a
       // real dangerous scheme followed by ":" (so harmless "data-*"/"javascriptX"
