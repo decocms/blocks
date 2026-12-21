@@ -789,7 +789,7 @@ describe("sending", () => {
     expect(point.count).toBe("3");
   });
 
-  it("with a binding's hook, an isolate idle for a whole window keeps its next batch alive until it leaves", async () => {
+  it("with a binding's hook, a young batch after a burst waits for the next measurement, which sends it once its window has closed", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     vi.setSystemTime(0);
     const { sent } = collector();

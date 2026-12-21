@@ -537,7 +537,9 @@ export class TelemetryPipeline {
     // ends. A busy isolate's batch leaves with the first measurement after its
     // window closes, so no request there waits. A cold or idle isolate keeps
     // the window inside the host's background promise (waitUntil), so even
-    // one request exports without a later measurement.
+    // one request exports without a later measurement. The cost: a busy
+    // isolate's open window (< FLUSH_MS of data, failures included) waits for
+    // the next measurement, and is lost if the isolate is evicted first.
     if (!idle && now - this.#windowStart < FLUSH_MS) return;
     this.#scheduled = true;
     runInBackground(async () => {
