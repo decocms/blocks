@@ -1,4 +1,9 @@
 import { LiveControls, Stats } from "@decocms/blocks/hooks";
+import {
+  FrameworkOneDollarStats,
+  OneDollarStatsMountedByLayout,
+  type Props as OneDollarStatsProps,
+} from "@decocms/blocks/hooks/OneDollarStats";
 import { ANALYTICS_SCRIPT, SPECULATION_DEV_WARN_SCRIPT } from "@decocms/blocks/sdk/analytics";
 import { isDevMode } from "@decocms/blocks/sdk/env";
 import { getRequestNonce } from "@decocms/blocks/sdk/nonce";
@@ -12,6 +17,7 @@ import {
 import { CdnSegmentMarker } from "./CdnSegmentMarker";
 import { DraftPreviewIndicator } from "./DraftPreviewIndicator";
 import { NavigationProgress } from "./NavigationProgress";
+import { PageviewCollectorCheck } from "./PageviewCollectorCheck";
 import { StableOutlet } from "./StableOutlet";
 
 declare global {
@@ -70,6 +76,20 @@ export interface DecoRootLayoutProps {
    */
   speculationRules?: SpeculationRulesConfig;
   /**
+   * Render OneDollarStats — the pageview tracker deco bills by — from the
+   * framework, so the site does not have to mount it in `__root.tsx`.
+   * `true` uses the defaults (and the `ONEDOLLAR_*` env, incl.
+   * `ONEDOLLAR_ENABLED=false` to switch it off); an object passes props.
+   *
+   * Default OFF: sites that already mount `<OneDollarStats />` themselves
+   * keep exactly their current output. With it on, a hand-mounted
+   * `<OneDollarStats />` anywhere below this layout renders nothing, so a
+   * site that does both still gets one tag and one pageview per navigation
+   * (provided it imports the component from a `@decocms/apps-website` /
+   * `@decocms/blocks` that has this guard — older copies cannot see it).
+   */
+  oneDollarStats?: boolean | OneDollarStatsProps;
+  /**
    * Extra content rendered inside <body> after the main outlet
    * (e.g. Toast, custom analytics components).
    */
@@ -85,6 +105,8 @@ export interface DecoRootLayoutProps {
  * - DECO.events bootstrap (via ScriptOnce — runs before hydration, once)
  * - LiveControls for admin
  * - Analytics script (via ScriptOnce)
+ * - Deco Analytics (`Stats`, env-gated) and, with `oneDollarStats`, OneDollarStats
+ * - A one-time server warning when the site sends no pageviews at all
  * - deco:ready hydration signal
  *
  * QueryClientProvider should be configured via createDecoRouter's `Wrap` option
@@ -101,6 +123,7 @@ export function DecoRootLayout({
   bodyClassName = "bg-base-200 text-base-content",
   decoReadyDelay = 500,
   speculationRules,
+  oneDollarStats,
   children,
 }: DecoRootLayoutProps) {
   useEffect(() => {
@@ -177,14 +200,36 @@ export function DecoRootLayout({
          * which is what makes this an env-var change for a site instead of a code change.
          */}
         <Stats />
-        <NavigationProgress />
-        <main>
-          <StableOutlet />
-        </main>
-        {children}
+        {/*
+         * Opt-in (see the prop). Same spot as Stats — after the DECO.events bootstrap, which the
+         * tracker forwards from. The scope below makes any hand-mounted <OneDollarStats /> in the
+         * outlet or children yield to this one.
+         */}
+        {oneDollarStats ? (
+          <FrameworkOneDollarStats {...(oneDollarStats === true ? {} : oneDollarStats)} />
+        ) : null}
+        {oneDollarStats ? (
+          <OneDollarStatsMountedByLayout>
+            <NavigationProgress />
+            <main>
+              <StableOutlet />
+            </main>
+            {children}
+          </OneDollarStatsMountedByLayout>
+        ) : (
+          <>
+            <NavigationProgress />
+            <main>
+              <StableOutlet />
+            </main>
+            {children}
+          </>
+        )}
         <DraftPreviewIndicator />
         <LiveControls site={siteName} page={page} />
         <ScriptOnce children={ANALYTICS_SCRIPT} />
+        {/* Last before <Scripts/>: by now every collector in the shell has rendered. Renders nothing. */}
+        <PageviewCollectorCheck />
         <Scripts />
       </body>
     </html>
