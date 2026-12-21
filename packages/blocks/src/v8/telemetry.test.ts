@@ -760,7 +760,7 @@ describe("sending", () => {
     await expect(runBackground()).resolves.toBeUndefined();
   });
 
-  it("with a binding's hook, requests share a batch that leaves after 10 s without another request", async () => {
+  it("with a binding's hook, a busy isolate's requests share a batch without any request waiting for it", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     vi.setSystemTime(0);
     const { sent } = collector();
@@ -770,19 +770,68 @@ describe("sending", () => {
     await Promise.all(tasks.splice(0).map((task) => task()));
     expect(sent).toHaveLength(1);
 
-    await upstream("https://search.example/q"); // the next request, same window
-    const background = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(5_000);
+    // The next requests, inside the new window: none of them is kept alive.
+    await vi.advanceTimersByTimeAsync(4_000);
+    await upstream("https://search.example/q");
+    await vi.advanceTimersByTimeAsync(4_000);
     await upstream("https://search.example/q");
     expect(tasks).toHaveLength(0);
     expect(sent).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    await background;
+    // The first measurement after the window closes sends the batch at once.
+    await vi.advanceTimersByTimeAsync(4_000);
+    await upstream("https://search.example/q");
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks.splice(0).map((task) => task()));
     expect(sent).toHaveLength(2);
     const point =
       sent[1]?.body.resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints[0];
-    expect(point.count).toBe("2");
+    expect(point.count).toBe("3");
+  });
+
+  it("with a binding's hook, a young batch after a burst waits for the next measurement, which sends it once its window has closed", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(0);
+    const { sent } = collector();
+    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await upstream("https://search.example/q");
+    await Promise.all(tasks.splice(0).map((task) => task()));
+    expect(sent).toHaveLength(1);
+
+    // A short window later, then idle: the young batch waits for the next measurement.
+    await vi.advanceTimersByTimeAsync(2_000);
+    await upstream("https://search.example/q");
+    expect(tasks).toHaveLength(0);
+
+    // Idle for longer than a window: the window has closed, so it leaves now.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await upstream("https://search.example/q");
+    await Promise.all(tasks.splice(0).map((task) => task()));
+    expect(sent).toHaveLength(2);
+  });
+
+  it("with a binding's hook, a lone request after a held batch left waits only the rest of the window", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(0);
+    const { sent } = collector();
+    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
+    await upstream("https://search.example/q"); // cold: held for the window
+    const first = Promise.all(tasks.splice(0).map((task) => task()));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await first;
+    expect(sent).toHaveLength(1);
+
+    // 15 s after the last measurement, 5 s into the window the held send opened.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await upstream("https://search.example/q");
+    expect(tasks).toHaveLength(1);
+    const second = Promise.all(tasks.splice(0).map((task) => task()));
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await second;
+    expect(sent).toHaveLength(2);
   });
 
   it("waits only the remaining batch window when the host starts its task late", async () => {
