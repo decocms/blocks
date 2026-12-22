@@ -28,8 +28,9 @@
  *   three at a time, since a revision never changes. Bodies by hash as usual.
  * - Each fetch has 10 s (headers and body), sends no credential, and refuses
  *   a body over 16 MiB while it downloads. Unknown keys are ignored.
- *   `latest.json` has 3 s; a caller with no index held makes up to three
- *   attempts at it (`#read`), a poll one: the next poll is its retry.
+ *   `latest.json` too, on a caller's last attempt: with no index held a caller
+ *   makes up to two of 3 s before it (`#read`). A poll makes only the last:
+ *   the next poll is its retry.
  * - `previewHosts`: as before, from the last `latest.json` read whose index
  *   was adopted (a 304, or a stale answer with a lower or equal `sequence`,
  *   keeps the list it had). A site with no `latest.json` yet (a 404), or one without
@@ -73,10 +74,10 @@ const FETCH_TIMEOUT_MS = 10_000;
 /**
  * The attempts at `latest.json` one caller waits for while no index is held:
  * each one's fetch timeout, which is also how long it may hold the shared slot.
+ * With an index held, which serves meanwhile, it makes only the last. That one
+ * has 10 s, so an origin that is only slow still loads, and still updates.
  */
-const COLD_ATTEMPTS_MS = [3_000, 3_000, 3_000];
-/** The same with an index held: one attempt, since that index serves meanwhile. */
-const WARM_ATTEMPTS_MS = [3_000];
+const ATTEMPTS_MS = [3_000, 3_000, 10_000];
 /** The longest pause before retrying a fast failure (the shortest is half of it). */
 const RETRY_PAUSE_MS = 500;
 /** How long after a caller gave up the next ones make only the last attempt: a page loads several times. */
@@ -242,9 +243,8 @@ class RemoteLoader implements Loader, HostedSource {
    * it, until one answers or it has waited for as many as it may.
    */
   async #read(): Promise<{ updated: boolean }> {
-    const cold =
-      Date.now() - this.#gaveUpAt < GAVE_UP_MS ? COLD_ATTEMPTS_MS.slice(-1) : COLD_ATTEMPTS_MS;
-    const attempts = this.#current === undefined ? cold : WARM_ATTEMPTS_MS;
+    const once = this.#current !== undefined || Date.now() - this.#gaveUpAt < GAVE_UP_MS;
+    const attempts = once ? ATTEMPTS_MS.slice(-1) : ATTEMPTS_MS;
     for (let n = 0, pause = 0; ; n++) {
       const timeoutMs = attempts[n] as number;
       try {

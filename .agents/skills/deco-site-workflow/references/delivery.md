@@ -7,8 +7,8 @@ With `createCMS({ blocks, site })`, content is never in the bundle. The site rea
 ## The release index
 
 - The first request loads `latest.json`, the current release's index. Requests that arrive meanwhile
-  share that one load. It makes up to three attempts of 3 s; for a few seconds after they all fail,
-  requests make one. A block's fetch has 10 s.
+  share that one load. It makes up to three attempts of 3, 3 and 10 s; for a few seconds after they all fail,
+  requests make one, of 10 s. A later check for a new release has 10 s too, and so has a block's fetch.
 - If that first load fails, a 404 included (the site was never published), clients answer
   `LOADER_FAILED` with a `ContentUnavailableError` cause. There is no bundled fallback and never an
   empty site. A failed load isn't kept: the next request tries again.

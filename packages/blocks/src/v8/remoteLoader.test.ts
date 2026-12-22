@@ -243,7 +243,7 @@ describe("the index", () => {
 const orphan = () => new Promise<Response>(() => {});
 
 describe("attempts at latest.json", () => {
-  it("a cold transient failure is followed by another attempt, three at most, 3 s each", async () => {
+  it("a cold transient failure is followed by another attempt, three at most, of 3, 3 and 10 s", async () => {
     const api = cdn();
     await api.publish(content());
     const timeout = vi.spyOn(AbortSignal, "timeout");
@@ -256,8 +256,38 @@ describe("attempts at latest.json", () => {
       timeout.mockClear();
       api.fetch.mockImplementationOnce(fail).mockImplementationOnce(fail);
       expect((await hosted().current()).revision).toBe(revisionId(1));
-      expect(timeout.mock.calls).toEqual([[3_000], [3_000], [3_000]]);
+      expect(timeout.mock.calls).toEqual([[3_000], [3_000], [10_000]]);
     }
+  });
+
+  it("an origin that always takes 5 s still loads, and a poll still picks up a publish", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const api = cdn();
+    await api.publish(content());
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const answer = api.fetch.getMockImplementation()!;
+    api.fetch.mockImplementation(
+      (input, init) =>
+        new Promise((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          setTimeout(() => resolve(answer(input)), 5_000);
+        }),
+    );
+    const source = hosted();
+    const loads = Promise.all([source.current(), source.current()]);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect((await loads).map((index) => index.sequence)).toEqual([1, 1]);
+    expect(api.fetch).toHaveBeenCalledTimes(3);
+    await api.publish(content("Two"));
+    const poll = source.poll();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await poll).toEqual({ updated: true });
+    expect(source.peek()?.sequence).toBe(2);
+    expect(api.fetch).toHaveBeenCalledTimes(4);
   });
 
   it("a cold outage: callers that wait together share three requests, paused apart, never two at once", async () => {
@@ -393,7 +423,7 @@ function orphanThenSlow(api: ReturnType<typeof cdn>) {
 describe("a read whose request went away", () => {
   const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
-  it("a poll: within 3 s later polls share it, past it the next one reads and adopts", async () => {
+  it("a poll: within 10 s later polls share it, past it the next one reads and adopts", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const api = cdn();
     await api.publish(content("One"));
@@ -402,7 +432,7 @@ describe("a read whose request went away", () => {
     await api.publish(content("Two"));
     api.fetch.mockImplementationOnce(orphan);
     void source.poll();
-    later(2_999);
+    later(9_999);
     void source.poll().catch(() => {});
     expect(api.fetch).toHaveBeenCalledTimes(2);
     later(1);
@@ -420,8 +450,36 @@ describe("a read whose request went away", () => {
     api.fetch.mockImplementationOnce(orphan);
     void cms.update();
     void cms.checkRelease(); // queued behind the dead check
-    later(3_000);
+    later(10_000);
     await cms.checkRelease();
+    expect(await cms.forRelease().revision()).toBe(revisionId(2));
+  });
+
+  it.each([
+    [60_000, 1], // the next poll takes over
+    [5_000, 2], // the next one joins it, the one after takes over
+  ])("a poll scheduled every %i ms recovers at poll %i after it", async (interval, polls) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0.5); // no jitter
+    const api = cdn();
+    await api.publish(content("One"));
+    const cms = createCMS({ blocks: docsBlocks(), site: SITE, interval });
+    const visit = async () => {
+      queuedTasks = [];
+      const revision = await cms.forRelease().revision();
+      for (const task of queuedTasks) void task();
+      await vi.advanceTimersByTimeAsync(0);
+      return revision;
+    };
+    await visit();
+    await api.publish(content("Two"));
+    api.fetch.mockImplementationOnce(orphan);
+    await vi.advanceTimersByTimeAsync(interval);
+    await visit(); // starts the poll that dies
+    for (let n = 1; n <= polls; n++) {
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(await visit()).toBe(revisionId(1));
+    }
     expect(await cms.forRelease().revision()).toBe(revisionId(2));
   });
 
@@ -450,7 +508,7 @@ describe("a read whose request went away", () => {
     orphanThenSlow(api);
     void cms.update();
     const checks = Promise.all([cms.checkRelease(), cms.checkRelease()]);
-    await vi.advanceTimersByTimeAsync(3_050);
+    await vi.advanceTimersByTimeAsync(10_050);
     const [first, second] = await checks;
     expect(second).toBe(first); // one check, one id
     expect(
@@ -505,7 +563,7 @@ describe("a read whose request went away", () => {
     let answer!: (response: Response) => void;
     api.fetch.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     const late = source.poll();
-    later(3_000);
+    later(10_000);
     await api.publish(content("Three"));
     expect(await source.poll()).toEqual({ updated: true });
     answer(two);
@@ -530,7 +588,7 @@ describe("a read whose request went away", () => {
         }),
     );
     const late = source.poll();
-    later(3_000);
+    later(10_000);
     const release = api.hold("latest.json");
     const replacing = source.poll();
     answer(older);
@@ -549,7 +607,7 @@ describe("a read whose request went away", () => {
         }),
     );
     const stale = source.poll();
-    later(3_000);
+    later(10_000);
     await api.publish(content("Four"));
     expect(await source.poll()).toEqual({ updated: true });
     answer(new Response(JSON.stringify({ revision: revisionId(2), sequence: 2, blocks: {} })));

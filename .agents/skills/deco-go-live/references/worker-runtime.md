@@ -60,7 +60,7 @@ Symptom: a 524 after about 100 s with ~1 ms of CPU (`outcome=canceled`).
 | background work that needs `env` | capture what it needs during the request |
 
 The framework's own shared content fetches follow these rules: each has a
-deadline (3 s for the release index, 10 s for a block or an older revision),
+deadline (10 s; 3 s for the first two tries of an isolate's first load of the release index),
 stays alive through the platform's `waitUntil` whoever started it, and a
 request that joins one waits no longer than its deadline (then it, or the
 next request, fetches again). The framework does this because on Workers a
