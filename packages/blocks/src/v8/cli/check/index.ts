@@ -86,6 +86,18 @@ function isLazyShape(schema: Json): boolean {
   return !!e && e.length === 1 && e[0] === "lazy" && !!schema.properties.value;
 }
 
+/**
+ * Nobody filled this in: nothing at all, or an object of only such values (what
+ * a form leaves when each field of a group is cleared). `0`, `false`, a list
+ * with items and a block are values.
+ */
+function isBlank(value: Json): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return isObject(value) && Object.values(value).every(isBlank);
+}
+
 /** The definition key of a block type, if `schema` is a block type's definition. */
 function blockDefinitionName(schema: Json): string | null {
   const e = resolveTypeEnum(schema);
@@ -726,7 +738,8 @@ class Checker {
       for (const e of rewriteErrors(validate.errors, value, path))
         this.report(ctx, e.path, e.message);
     }
-    this.walkNested(ctx, value, path, field);
+    // Nothing here says whether the field is optional, so a blank value asks for nothing.
+    this.walkNested(ctx, value, path, field, { demanded: !isBlank(value) });
   }
 
   /**
@@ -746,22 +759,39 @@ class Checker {
     return false;
   }
 
-  /** Find the blocks nested in a plain value, with the field each one sits in. */
-  private walkNested(ctx: Context, value: Json, path: string, field: Json, depth = 0) {
+  /**
+   * Find the blocks nested in a plain value, with the field each one sits in,
+   * and warn about its required fields that are there but empty. `demanded` is
+   * false where an empty field is no mistake: in an optional object nobody
+   * filled in, and in a union with several object forms (which one it is, is
+   * unknown here).
+   */
+  private walkNested(
+    ctx: Context,
+    value: Json,
+    path: string,
+    field: Json,
+    { depth = 0, demanded = true }: { depth?: number; demanded?: boolean } = {},
+  ) {
     if (depth > 64 || value === null || typeof value !== "object") return;
     const schema = this.deref(field);
     if (!isObject(schema)) return;
     const branches: Json[] = [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])];
     if (branches.length > 0) {
-      const branch = branches
+      const fitting = branches
         .map((b: Json) => this.deref(b))
-        .find(
+        .filter(
           (b: Json) =>
             isObject(b) &&
             !blockDefinitionName(b) &&
             (Array.isArray(value) ? b.type === "array" : b.type === "object" || !!b.properties),
         );
-      if (branch) this.walkNested(ctx, value, path, branch, depth + 1);
+      if (fitting.length > 0) {
+        this.walkNested(ctx, value, path, fitting[0], {
+          depth: depth + 1,
+          demanded: demanded && fitting.length === 1,
+        });
+      }
       return;
     }
     if (Array.isArray(value)) {
@@ -769,14 +799,22 @@ class Checker {
         value.forEach((item, i) => {
           if (isBlock(item)) this.checkBlock(ctx, item, `${path}[${i}]`, schema.items);
           else if (!this.structuralProblem(ctx, item, `${path}[${i}]`, schema.items)) {
-            this.walkNested(ctx, item, `${path}[${i}]`, schema.items, depth + 1);
+            this.walkNested(ctx, item, `${path}[${i}]`, schema.items, {
+              depth: depth + 1,
+              demanded,
+            });
           }
         });
       }
       return;
     }
     const props: Record<string, Json> = { ...(schema.properties ?? {}) };
-    for (const part of schema.allOf ?? []) Object.assign(props, this.deref(part)?.properties ?? {});
+    const required = new Set<string>(schema.required ?? []);
+    for (const part of schema.allOf ?? []) {
+      const resolved = this.deref(part);
+      Object.assign(props, resolved?.properties ?? {});
+      for (const key of resolved?.required ?? []) required.add(key);
+    }
     for (const [key, child] of Object.entries(value)) {
       if (key === "__resolveType") continue;
       const childField =
@@ -786,9 +824,28 @@ class Checker {
       const childPath = joinPath(path, `/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`);
       if (isBlock(child)) this.checkBlock(ctx, child, childPath, childField);
       else if (!this.structuralProblem(ctx, child, childPath, childField)) {
-        this.walkNested(ctx, child, childPath, childField, depth + 1);
+        const isRequired = required.has(key);
+        if (demanded && isRequired) this.warnIfEmpty(ctx, child, childPath, childField);
+        this.walkNested(ctx, child, childPath, childField, {
+          depth: depth + 1,
+          demanded: demanded && (isRequired || !isBlank(child)),
+        });
       }
     }
+  }
+
+  /**
+   * Warn about a required text that is there, so it passes the schema, but is
+   * `""`. Only that: a required list or object is often empty on purpose, and
+   * a space or a line break is real text between two pieces of rich text.
+   */
+  private warnIfEmpty(ctx: Context, value: Json, path: string, field: Json) {
+    if (value !== "") return;
+    const schema = this.deref(field);
+    if (schema?.hide === "true" || schema?.enum?.includes("")) return;
+    // Already an error (`@minLength`, a format): one line is enough.
+    if (ctx.problems.some((p) => p.path === path && p.severity === "error")) return;
+    this.report(ctx, path, "required, but empty", "warning");
   }
 
   /**

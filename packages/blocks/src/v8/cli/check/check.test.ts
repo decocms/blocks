@@ -127,6 +127,120 @@ describe("props match the block type's schema", () => {
   });
 });
 
+describe("a required text that is there but empty", () => {
+  let menu: Fixture;
+  let own: DecoMeta;
+  beforeAll(async () => {
+    menu = createFixture({
+      "src/menu.tsx": `
+export interface Banner { image: string; alt?: string; wide?: boolean; size?: { width: number; unit: string } }
+export interface Entry { label: string; banner?: Banner }
+export interface Text { kind: "text"; text: string }
+export interface Picture { kind: "picture"; src: string }
+export interface Props {
+  title: string;
+  entries: Entry[];
+  main?: Entry;
+  cover?: { banner: Banner };
+  /** @minLength 1 */
+  code?: string;
+  /** @minLength 1 */
+  sku: string;
+  align: "" | "left";
+  tags: string[];
+  labels: Record<string, string>;
+  media?: Text | Picture;
+  /** @hide */
+  tracking?: string;
+}
+export default function Menu(props: Props) { return <div>{props.title}</div>; }`,
+      ".deco/index.ts": `import Menu from "../src/menu"; export default { menu: Menu };`,
+    });
+    ({ meta: own } = await generateSchema(decoPaths(menu.root)));
+  }, 60_000);
+  afterAll(() => menu?.remove());
+
+  const base = {
+    __resolveType: "menu",
+    title: "Menu",
+    entries: [],
+    sku: "1",
+    align: "left",
+    tags: [],
+    labels: {},
+  };
+  const found = (props: Record<string, unknown>) =>
+    lines(checkContent(own, saved({ Menu: { ...base, ...props } })));
+
+  it("warns at its path, in the block, a list item and a nested object", () => {
+    expect(
+      found({
+        title: "",
+        entries: [{ label: "Shoes" }, { label: "" }],
+        main: { label: "", banner: { image: "", alt: "Sale" } },
+      }),
+    ).toEqual([
+      "Menu.json warning title: required, but empty",
+      "Menu.json warning entries[1].label: required, but empty",
+      "Menu.json warning main.label: required, but empty",
+      "Menu.json warning main.banner.image: required, but empty",
+    ]);
+  });
+
+  it("says nothing inside an optional object nobody filled in", () => {
+    for (const banner of [
+      { image: "" },
+      { image: "", alt: " " },
+      { image: "", size: { width: null, unit: "" } },
+    ]) {
+      expect(
+        found({ main: { label: "Shoes", banner } }).filter((l) => l.includes("empty")),
+      ).toEqual([]);
+    }
+    // The object around it is optional and blank too.
+    expect(found({ cover: { banner: { image: "" } } })).toEqual([]);
+  });
+
+  it("asks again once one of its fields has a value: false and 0 are values", () => {
+    for (const rest of [{ alt: "Sale" }, { wide: false }, { size: { width: 0, unit: "px" } }]) {
+      expect(found({ main: { label: "Shoes", banner: { image: "", ...rest } } })).toEqual([
+        "Menu.json warning main.banner.image: required, but empty",
+      ]);
+    }
+  });
+
+  it("says nothing about an empty list or map, a space, an allowed empty option or an optional text", () => {
+    expect(
+      found({
+        title: " ",
+        align: "",
+        tracking: "",
+        main: { label: "Shoes", banner: { image: "/a.png", alt: "" } },
+      }),
+    ).toEqual([]);
+  });
+
+  it("says nothing in a union of objects: which one the value is, is unknown", () => {
+    expect(found({ media: { kind: "text", text: "" } })).toEqual([]);
+  });
+
+  it("a missing field stays an error, and an error at the same path isn't repeated as a warning", () => {
+    expect(found({ sku: "", main: { banner: { image: "/a.png" } } })).toEqual([
+      "Menu.json main.label: required",
+      "Menu.json sku: 0 characters, min 1",
+    ]);
+  });
+
+  it("exits 0 when it is all there is to say", async () => {
+    await writeSchema(decoPaths(menu.root));
+    menu.write(".deco/blocks/Menu.json", JSON.stringify({ ...base, title: "" }));
+    const out = recorder();
+    expect(check({ root: menu.root, reporter: out })).toBe(0);
+    expect(out.text()).toContain("warning: title: required, but empty");
+    expect(out.text()).toContain("1 saved block checked: 0 errors, 1 warning");
+  });
+});
+
 describe("__resolveType", () => {
   it("reports a name that is no block type and no saved block once, at the top or nested", () => {
     expect(
