@@ -10,6 +10,7 @@
  * by name from `drafts/` serves a later request.
  */
 import { keepAlive } from "./background.ts";
+import { IN_FLIGHT_DEADLINE_MS } from "./blockStore.ts";
 import { type IndexedContent, localIndex } from "./contentIndex.ts";
 import { parseDraftPointer } from "./draft.ts";
 import {
@@ -26,6 +27,7 @@ import {
   previewHostsOf,
   type ReleasePreviewHosts,
 } from "./hostedSource.ts";
+import { InFlight } from "./inFlight.ts";
 import { isPlainObject } from "./json.ts";
 import type { Selection } from "./pin.ts";
 import type { DraftPointer, Loader, Snapshot } from "./types.ts";
@@ -65,9 +67,9 @@ export function isSnapshot(content: unknown): content is Snapshot {
 export class ContentStore {
   #source: Snapshot | Loader;
   #release: Promise<IndexedContent> | undefined;
-  #updating: Promise<{ updated: boolean }> | undefined;
+  readonly #updating = new InFlight<{ updated: boolean }>("release check", IN_FLIGHT_DEADLINE_MS);
   /** The check a draft read waits on when one was already running when it arrived (see `checkRelease`). */
-  #queued: Promise<string> | undefined;
+  readonly #queued = new InFlight<string>("release check", 2 * IN_FLIGHT_DEADLINE_MS);
   /**
    * Release checks a request can share (`checkRelease`): how many ended (a
    * check's id is handed out only once it ended), and this store's prefix
@@ -221,11 +223,17 @@ export class ContentStore {
     return previewHostsOf(snapshot?.previewHosts) ?? "local";
   }
 
-  /** Asks the source for newer content; never throws, and concurrent calls share one check. */
+  /**
+   * Asks the source for newer content; never throws, and concurrent calls
+   * share one check. A check whose request went away is replaced once past its
+   * deadline (./inFlight.ts).
+   */
   update(): Promise<{ updated: boolean }> {
     const source = this.#source;
     if (!this.updatable) return Promise.resolve({ updated: false });
-    this.#updating ??= (async () => {
+    const joined = this.#updating.join();
+    if (joined !== undefined) return joined.catch(() => ({ updated: false }));
+    return this.#updating.start(async () => {
       try {
         if (isHostedSource(source)) return await (source as HostedSource).poll();
         const result = await (source as Loader).update?.();
@@ -235,11 +243,8 @@ export class ContentStore {
         return { updated };
       } catch {
         return { updated: false };
-      } finally {
-        this.#updating = undefined;
       }
-    })();
-    return this.#updating;
+    });
   }
 
   /**
@@ -266,13 +271,21 @@ export class ContentStore {
     if (typeof releaseCheck === "string" && this.#madeCheck(releaseCheck)) {
       return Promise.resolve(releaseCheck);
     }
-    const running = this.#updating;
+    const running = this.#updating.join();
     if (running === undefined) return this.#startCheck();
-    this.#queued ??= running.then(() => {
-      this.#queued = undefined;
-      return this.#startCheck();
+    const queued = this.#queued.join();
+    if (queued !== undefined) {
+      running.catch(() => {}); // not awaited here
+      // Still pending at its deadline, its request went away: check for this one.
+      return queued.catch(() => this.#startCheck());
+    }
+    return this.#queued.start((release) => {
+      const check = () => {
+        release();
+        return this.#startCheck();
+      };
+      return running.then(check, check);
     });
-    return this.#queued;
   }
 
   /**

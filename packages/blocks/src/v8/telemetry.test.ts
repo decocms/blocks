@@ -672,6 +672,33 @@ describe("warning and error logs over OTLP", () => {
     });
   });
 
+  it("a batch whose request went away is replaced past 20 s, and its late task doesn't free the new one", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(0);
+    await withLogCollector(async (pipeline, payloads) => {
+      pipeline.error("orphaned", {});
+      const [dead] = tasks.splice(0); // its request ended: the task never runs on
+      vi.setSystemTime(19_999);
+      pipeline.error("still held", {});
+      expect(tasks).toHaveLength(0);
+      vi.setSystemTime(20_000);
+      pipeline.error("taken over", {});
+      expect(tasks).toHaveLength(1);
+      await dead?.();
+      pipeline.error("after the late task", {});
+      expect(tasks).toHaveLength(1);
+      const background = Promise.all(tasks.splice(0).map((task) => task()));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await background;
+      expect(wireLogs(payloads).map((log) => log.body.stringValue)).toEqual([
+        "orphaned",
+        "still held",
+        "taken over",
+        "after the late task",
+      ]);
+    });
+  });
+
   it("keeps logs recorded after a manual flush while the host task is waiting", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     vi.setSystemTime(0);

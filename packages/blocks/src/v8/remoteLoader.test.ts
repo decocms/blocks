@@ -81,7 +81,7 @@ async function unavailable(promise: Promise<unknown>): Promise<ContentUnavailabl
 }
 
 describe("the index", () => {
-  it("a cold load reads latest.json only, with no credentials and a 10 s signal", async () => {
+  it("a cold load reads latest.json only, with no credentials and a 3 s signal", async () => {
     const api = cdn();
     await api.publish(content());
     const timeout = vi.spyOn(AbortSignal, "timeout");
@@ -93,7 +93,7 @@ describe("the index", () => {
     expect(api.requests[0]?.headers.authorization).toBeUndefined();
     expect(api.requests[0]?.headers["if-none-match"]).toBeUndefined();
     expect(api.requests[0]?.init?.credentials).toBeUndefined();
-    expect(timeout.mock.calls).toEqual([[10_000]]);
+    expect(timeout.mock.calls).toEqual([[3_000]]);
     // Held: the next use touches nothing.
     expect(await source.current()).toBe(index);
     expect(api.fetch).toHaveBeenCalledTimes(1);
@@ -131,11 +131,11 @@ describe("the index", () => {
     const api = cdn();
     await api.publish(content());
     const source = hosted();
-    api.fetch.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
+    api.fetch.mockRejectedValue(new DOMException("timed out", "TimeoutError"));
     expect((await unavailable(source.current())).reason).toBe("timeout");
-    api.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
+    api.fetch.mockRejectedValue(new TypeError("fetch failed"));
     expect((await unavailable(source.current())).reason).toBe("network");
-    api.fetch.mockResolvedValueOnce(new Response("down", { status: 503 }));
+    api.fetch.mockResolvedValue(new Response("down", { status: 503 }));
     const http = await unavailable(source.current());
     expect([http.reason, http.status]).toEqual(["http", 503]);
   });
@@ -236,6 +236,171 @@ describe("the index", () => {
   });
 });
 
+/** A `fetch` that never answers, not even to its signal: its request went away with it. */
+const orphan = () => new Promise<Response>(() => {});
+
+describe("one retry of latest.json", () => {
+  it("a transient failure is tried once more, with what is left of the 10 s", async () => {
+    const api = cdn();
+    await api.publish(content());
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    for (const fail of [
+      () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => Promise.resolve(new Response("down", { status: 503 })),
+    ]) {
+      resetForTests();
+      api.fetch.mockClear();
+      timeout.mockClear();
+      api.fetch.mockImplementationOnce(fail);
+      expect((await hosted().current()).revision).toBe(revisionId(1));
+      expect(api.fetch).toHaveBeenCalledTimes(2);
+      expect(timeout.mock.calls[0]).toEqual([3_000]);
+      expect(timeout.mock.calls[1]?.[0]).toBeGreaterThan(9_000);
+      expect(timeout.mock.calls[1]?.[0]).toBeLessThanOrEqual(9_750);
+    }
+  });
+
+  it("an outage costs a read two requests, shared by everyone who waits on it", async () => {
+    const api = cdn();
+    api.fetch.mockImplementation(() => Promise.reject(new TypeError("fetch failed")));
+    const source = hosted();
+    const reads = await Promise.allSettled([1, 2, 3, 4].map(() => source.current()));
+    expect(reads.every((read) => read.status === "rejected")).toBe(true);
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("an answer is never retried: a 404, a 429, a body that isn't an index", async () => {
+    const api = cdn();
+    for (const response of [
+      new Response("", { status: 404 }),
+      new Response("", { status: 429 }),
+      new Response("{}"),
+    ]) {
+      resetForTests();
+      api.fetch.mockClear();
+      api.fetch.mockResolvedValueOnce(response);
+      await unavailable(hosted().current());
+      expect(api.fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+describe("a read whose request went away", () => {
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it("a poll: within 11 s later polls share it, past it the next one reads and adopts", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = cdn();
+    await api.publish(content("One"));
+    const source = hosted();
+    await source.current();
+    await api.publish(content("Two"));
+    api.fetch.mockImplementationOnce(orphan);
+    void source.poll();
+    later(10_999);
+    void source.poll().catch(() => {});
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+    later(1);
+    expect(await source.poll()).toEqual({ updated: true });
+    expect(source.peek()?.sequence).toBe(2);
+  });
+
+  it("through createCMS: update() and a draft's release check recover too", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = cdn();
+    await api.publish(content("One"));
+    const cms = createCMS({ blocks: docsBlocks(), site: SITE });
+    await cms.forRelease().revision();
+    await api.publish(content("Two"));
+    api.fetch.mockImplementationOnce(orphan);
+    void cms.update();
+    void cms.checkRelease(); // queued behind the dead check
+    later(11_000);
+    await cms.checkRelease();
+    expect(await cms.forRelease().revision()).toBe(revisionId(2));
+  });
+
+  it("the first load: a request already waiting fails with a timeout of its own, and the next one loads", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const api = cdn();
+    await api.publish(content());
+    const source = hosted();
+    api.fetch.mockImplementationOnce(orphan);
+    void source.current();
+    const waiting = unavailable(source.current());
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect((await waiting).reason).toBe("timeout");
+    expect((await source.current()).revision).toBe(revisionId(1));
+  });
+
+  it("the preview hosts: past the deadline, the next preview request reads them", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = cdn();
+    await api.publish(content(), { previewHosts: ["a.example.com"] });
+    const source = hosted();
+    api.fetch.mockImplementationOnce(orphan);
+    void source.previewHosts(false);
+    later(11_000);
+    expect(await source.previewHosts(false)).toEqual(["a.example.com"]);
+  });
+
+  it("a revision by id: past the deadline, the next client reads it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = cdn();
+    await api.publish(content());
+    const source = hosted();
+    api.fetch.mockImplementationOnce(orphan);
+    void source.revision(revisionId(1));
+    later(11_000);
+    expect((await source.revision(revisionId(1))).revision).toBe(revisionId(1));
+  });
+
+  it("answering late, it neither moves the index back nor frees the read that replaced it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = cdn();
+    await api.publish(content("One"));
+    const source = hosted();
+    await source.current();
+    await api.publish(content("Two"));
+    const older = await api.fetch("https://delivery.decocms.com/sites/acme/latest.json");
+    await api.publish(content("Three"));
+    let answer!: (response: Response) => void;
+    api.fetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const late = source.poll();
+    later(11_000);
+    const release = api.hold("latest.json");
+    const replacing = source.poll();
+    answer(older);
+    expect(await late).toEqual({ updated: true }); // newer than the one held: adopted
+    const calls = api.fetch.mock.calls.length;
+    const joined = source.poll();
+    expect(api.fetch).toHaveBeenCalledTimes(calls); // the slot is still the replacement's
+    release();
+    await Promise.all([replacing, joined]);
+    expect(source.peek()?.sequence).toBe(3);
+
+    api.fetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const stale = source.poll();
+    later(11_000);
+    await api.publish(content("Four"));
+    expect(await source.poll()).toEqual({ updated: true });
+    answer(new Response(JSON.stringify({ revision: revisionId(2), sequence: 2, blocks: {} })));
+    expect(await stale).toEqual({ updated: false });
+    expect(source.peek()?.sequence).toBe(4);
+  });
+});
+
 describe("polls", () => {
   it("send If-None-Match on the held ETag; a 304 parses nothing and keeps the index", async () => {
     const api = cdn();
@@ -299,9 +464,11 @@ describe("polls", () => {
     await api.publish(content("One"));
     const source = hosted();
     const held = await source.current();
-    api.fetch.mockResolvedValueOnce(new Response("down", { status: 500 }));
+    const down = () => Promise.resolve(new Response("down", { status: 500 }));
+    api.fetch.mockImplementationOnce(down).mockImplementationOnce(down);
     await expect(source.poll()).rejects.toBeInstanceOf(ContentUnavailableError);
-    api.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
+    const refused = () => Promise.reject(new TypeError("fetch failed"));
+    api.fetch.mockImplementationOnce(refused).mockImplementationOnce(refused);
     await expect(source.poll()).rejects.toBeInstanceOf(ContentUnavailableError);
     api.remove("latest.json");
     await expect(source.poll()).rejects.toBeInstanceOf(ContentUnavailableError);
