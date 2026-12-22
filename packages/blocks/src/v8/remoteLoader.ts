@@ -28,7 +28,8 @@
  *   three at a time, since a revision never changes. Bodies by hash as usual.
  * - Each fetch has 10 s (headers and body), sends no credential, and refuses
  *   a body over 16 MiB while it downloads. Unknown keys are ignored.
- *   `latest.json` has 3 s, and up to three attempts per caller (`#read`).
+ *   `latest.json` has 3 s; a caller with no index held makes up to three
+ *   attempts at it (`#read`), a poll one: the next poll is its retry.
  * - `previewHosts`: as before, from the last `latest.json` read whose index
  *   was adopted (a 304, or a stale answer with a lower or equal `sequence`,
  *   keeps the list it had). A site with no `latest.json` yet (a 404), or one without
@@ -39,7 +40,7 @@
  * Instances are process-wide singletons, like `createCMS`'s.
  */
 
-import { keepAlive, later } from "./background.ts";
+import { keepAlive } from "./background.ts";
 import type { BlockIndex, BlockMeta, IndexEntry } from "./blockMeta.ts";
 import { BlockStore, type FetchedBody, IN_FLIGHT_DEADLINE_MS } from "./blockStore.ts";
 import { readBoundedJson, readBoundedJsonSized, timeoutSignal } from "./boundedJson.ts";
@@ -69,12 +70,17 @@ const TEST_DELIVERY_ORIGIN = Symbol.for("decocms.blocks.test.deliveryOrigin");
 
 const INSTANCE_PREFIX = "decocms.blocks.remote:";
 const FETCH_TIMEOUT_MS = 10_000;
-/** One attempt at `latest.json`: its fetch's timeout and how long it may hold the shared slot. */
-const LATEST_TIMEOUT_MS = 3_000;
-/** Attempts at `latest.json` one caller waits for. */
-const LATEST_ATTEMPTS = 3;
+/**
+ * The attempts at `latest.json` one caller waits for while no index is held:
+ * each one's fetch timeout, which is also how long it may hold the shared slot.
+ */
+const COLD_ATTEMPTS_MS = [3_000, 3_000, 3_000];
+/** The same with an index held: one attempt, since that index serves meanwhile. */
+const WARM_ATTEMPTS_MS = [3_000];
 /** The longest pause before retrying a fast failure (the shortest is half of it). */
 const RETRY_PAUSE_MS = 500;
+/** How long after a caller gave up the next ones make only the last attempt: a page loads several times. */
+const GAVE_UP_MS = 5_000;
 /** The largest index (`latest.json`, a revision's `index.json`) accepted, in bytes of JSON. */
 const MAX_INDEX_BYTES = 16 * 1024 * 1024;
 /** The largest block body accepted, in bytes of JSON. */
@@ -128,6 +134,8 @@ class RemoteLoader implements Loader, HostedSource {
    */
   #hosts: { list: readonly string[] | "every"; at: number } | undefined;
   #hostsFailedAt = Number.NEGATIVE_INFINITY;
+  /** When a caller last ran out of attempts at `latest.json`. */
+  #gaveUpAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: { site: string; interval?: number }) {
     this.#site = options.site;
@@ -172,6 +180,10 @@ class RemoteLoader implements Loader, HostedSource {
     return this.#read();
   }
 
+  get readsEnded(): number {
+    return this.#reading.ended;
+  }
+
   async revision(id: string): Promise<IndexedContent> {
     if (!isRevisionId(id)) throw errors.loaderFailed(`"${id}" is not a release's revision id`);
     for (const content of [this.#current?.content, this.#previous]) {
@@ -182,8 +194,7 @@ class RemoteLoader implements Loader, HostedSource {
     };
     if (held.content !== undefined) return held.content;
     this.#revisions.set(id, held);
-    // Shared with later clients; a failed read keeps no content, so the next client tries again.
-    return held.read.run(async () => {
+    const read = held.read.run(async () => {
       const { label } = held.read;
       const response = await request(
         `${deliveryOrigin()}/sites/${this.#sitePath()}/revisions/${id}/index.json`,
@@ -196,6 +207,11 @@ class RemoteLoader implements Loader, HostedSource {
       held.content = content;
       return content;
     }, IN_FLIGHT_DEADLINE_MS);
+    // A failed read isn't kept: the next client tries again, and its place is free.
+    read.catch(() => {
+      if (this.#revisions.get(id) === held) this.#revisions.delete(id);
+    });
+    return read;
   }
 
   /**
@@ -222,28 +238,37 @@ class RemoteLoader implements Loader, HostedSource {
 
   /**
    * Reads `latest.json`, resolving with whether an attempt adopted a new index.
-   * Attempts are shared, one at a time; each caller stays for up to
-   * `LATEST_ATTEMPTS` of them, joining the next one or starting it.
+   * Attempts are shared, one at a time; a caller joins the next one or starts
+   * it, until one answers or it has waited for as many as it may.
    */
   async #read(): Promise<{ updated: boolean }> {
-    for (let left = LATEST_ATTEMPTS - 1, pause = 0; ; left--) {
+    const cold =
+      Date.now() - this.#gaveUpAt < GAVE_UP_MS ? COLD_ATTEMPTS_MS.slice(-1) : COLD_ATTEMPTS_MS;
+    const attempts = this.#current === undefined ? cold : WARM_ATTEMPTS_MS;
+    for (let n = 0, pause = 0; ; n++) {
+      const timeoutMs = attempts[n] as number;
       try {
         return await this.#reading.run(async () => {
           // Inside the attempt, so callers that failed together share one pause and one request.
-          if (pause > 0) await new Promise<void>((resolve) => later(pause, resolve));
-          return { updated: await this.#readAndAdopt() };
-        }, pause + LATEST_TIMEOUT_MS);
+          // Not unref'd: in a script, it may be all that keeps the process up.
+          if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+          return { updated: await this.#readAndAdopt(timeoutMs) };
+        }, pause + timeoutMs);
       } catch (error) {
-        if (left === 0 || !isTransient(error)) throw error;
+        if (!isTransient(error)) throw error;
+        if (n === attempts.length - 1) {
+          this.#gaveUpAt = Date.now();
+          throw error;
+        }
         // A timeout has waited enough; a fast failure must not become a hot loop.
         pause = error.reason === "timeout" ? 0 : RETRY_PAUSE_MS * (0.5 + Math.random() / 2);
       }
     }
   }
 
-  async #readAndAdopt(): Promise<boolean> {
+  async #readAndAdopt(timeoutMs: number): Promise<boolean> {
     const held = this.#current;
-    const read = await this.#readLatest(held?.etag ?? null);
+    const read = await this.#readLatest(held?.etag ?? null, timeoutMs);
     if (read === null) return false;
     const current = this.#current;
     const at = Date.now();
@@ -264,7 +289,7 @@ class RemoteLoader implements Loader, HostedSource {
   }
 
   /** `latest.json`, revalidating `etag`: `null` for a 304. */
-  async #readLatest(etag: string | null): Promise<LatestRead | null> {
+  async #readLatest(etag: string | null, timeoutMs: number): Promise<LatestRead | null> {
     const label = "latest.json";
     const response = await request(
       `${deliveryOrigin()}/sites/${this.#sitePath()}/latest.json`,
@@ -278,7 +303,7 @@ class RemoteLoader implements Loader, HostedSource {
           this.#hosts = { list: "every", at: Date.now() };
         }
       },
-      LATEST_TIMEOUT_MS,
+      timeoutMs,
     );
     if (response.status === 304) {
       if (this.#hosts !== undefined) this.#hosts = { list: this.#hosts.list, at: Date.now() };

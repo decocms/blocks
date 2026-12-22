@@ -6,6 +6,9 @@
  * hash when a request needs them; polls revalidate the index with
  * `If-None-Match` and adopt only a higher `sequence`.
  */
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BlockStore } from "./blockStore";
 import { createCMS, resetForTests } from "./cms";
@@ -240,7 +243,7 @@ describe("the index", () => {
 const orphan = () => new Promise<Response>(() => {});
 
 describe("attempts at latest.json", () => {
-  it("a transient failure is followed by another attempt, three at most, 3 s each", async () => {
+  it("a cold transient failure is followed by another attempt, three at most, 3 s each", async () => {
     const api = cdn();
     await api.publish(content());
     const timeout = vi.spyOn(AbortSignal, "timeout");
@@ -257,7 +260,7 @@ describe("attempts at latest.json", () => {
     }
   });
 
-  it("an outage: callers that wait together share three requests, paused apart, never two at once", async () => {
+  it("a cold outage: callers that wait together share three requests, paused apart, never two at once", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     const api = cdn();
     const at: number[] = [];
@@ -278,23 +281,87 @@ describe("attempts at latest.json", () => {
     expect(Math.min(at[1]! - at[0]!, at[2]! - at[1]!)).toBeGreaterThan(240);
   });
 
-  it("an outage: callers that keep arriving never make two requests at once, nor closer than the pause", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
+  it("a cold outage: after a caller gives up, the next ones make one attempt with no pause, for 5 s", async () => {
     const api = cdn();
-    const at: number[] = [];
-    api.fetch.mockImplementation(async () => {
-      at.push(performance.now());
-      throw new TypeError("fetch failed");
-    });
+    api.fetch.mockImplementation(() => Promise.reject(new TypeError("fetch failed")));
     const source = hosted();
-    const reads: Promise<unknown>[] = [];
-    for (let n = 0; n < 40; n++) {
-      reads.push(source.current().catch(() => {}));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    await Promise.all(reads);
-    const gaps = at.slice(1).map((time, n) => time - at[n]!);
-    expect(Math.min(...gaps)).toBeGreaterThan(240);
+    const pauses = vi.spyOn(Math, "random"); // one draw per pause
+    await unavailable(source.current());
+    expect([api.fetch.mock.calls.length, pauses.mock.calls.length]).toEqual([3, 2]);
+    // The rest of the page's loads.
+    for (let n = 0; n < 3; n++) await unavailable(source.current());
+    expect([api.fetch.mock.calls.length, pauses.mock.calls.length]).toEqual([6, 2]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 5_000);
+    await unavailable(source.current());
+    expect([api.fetch.mock.calls.length, pauses.mock.calls.length]).toEqual([9, 4]);
+  });
+
+  it("with an index held, a failed read makes one attempt: the next poll is its retry", async () => {
+    const api = cdn();
+    await api.publish(content());
+    const source = hosted();
+    await source.current();
+    api.fetch.mockClear();
+    api.fetch.mockResolvedValue(new Response("down", { status: 503 }));
+    await unavailable(source.poll());
+    await unavailable(source.poll(true));
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("a retry holds the slot for its pause and its timeout: never two requests at once", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(1); // a 500 ms pause
+    const api = cdn();
+    await api.publish(content());
+    const source = hosted();
+    api.fetch
+      .mockImplementationOnce(() => Promise.reject(new TypeError("fetch failed")))
+      .mockImplementationOnce(() => new Promise<Response>(() => {}));
+    void source.current().catch(() => {});
+    const joiner = source.current();
+    await vi.advanceTimersByTimeAsync(3_499);
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await joiner).revision).toBe(revisionId(1));
+    expect(api.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("in a script, a first load that fails fast still reports its error", async () => {
+    const { outputFiles } = await build({
+      stdin: {
+        contents: `
+          import { createCMS } from "./index.ts";
+          globalThis.fetch = async () => new Response("down", { status: 503 });
+          createCMS({ blocks: {}, site: "acme" }).forRelease().revision()
+            .catch((error) => console.log("FAILED", error.cause.status));`,
+        resolveDir: import.meta.dirname,
+      },
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      logLevel: "error",
+    });
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--input-type=module",
+      "-e",
+      outputFiles[0]!.text,
+    ]);
+    expect(stdout).toContain("FAILED 503");
+  });
+
+  it("keeps each attempt alive past the request that started it, a revision's too", async () => {
+    const api = cdn();
+    await api.publish(content());
+    const source = hosted();
+    await source.current();
+    expect(queuedTasks).toHaveLength(1);
+    await source.poll();
+    expect(queuedTasks).toHaveLength(2);
+    await api.publish(content("Two"));
+    await source.revision(revisionId(2));
+    expect(queuedTasks).toHaveLength(3);
   });
 
   it("an answer is never retried: a 404, a 429, a body that isn't an index", async () => {
@@ -427,6 +494,25 @@ describe("a read whose request went away", () => {
     expect((await source.revision(revisionId(1))).revision).toBe(revisionId(1));
   });
 
+  it("answering late with less than the index held by then, it changes nothing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = cdn();
+    await api.publish(content("One"));
+    const source = hosted();
+    await source.current();
+    await api.publish(content("Two"));
+    const two = await api.fetch("https://delivery.decocms.com/sites/acme/latest.json");
+    let answer!: (response: Response) => void;
+    api.fetch.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const late = source.poll();
+    later(3_000);
+    await api.publish(content("Three"));
+    expect(await source.poll()).toEqual({ updated: true });
+    answer(two);
+    expect(await late).toEqual({ updated: false });
+    expect(source.peek()?.sequence).toBe(3);
+  });
+
   it("answering late, it neither moves the index back nor frees the read that replaced it", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const api = cdn();
@@ -470,6 +556,59 @@ describe("a read whose request went away", () => {
     expect(await stale).toEqual({ updated: false });
     expect(source.peek()?.sequence).toBe(4);
   });
+});
+
+describe("requests that share a release check share its id", () => {
+  const ids = (cms: ReturnType<typeof createCMS>) =>
+    Promise.all([1, 2, 3].map(() => cms.checkRelease()));
+
+  it("when it fails, and when it is the first load, retries included", async () => {
+    const api = cdn();
+    await api.publish(content());
+    const cms = createCMS({ blocks: docsBlocks(), site: SITE });
+    api.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
+    const cold = await ids(cms);
+    expect(new Set(cold).size).toBe(1);
+    api.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
+    const failed = await ids(cms);
+    expect(new Set(failed).size).toBe(1);
+    const [next] = await ids(cms);
+    expect(new Set([cold[0], failed[0], next]).size).toBe(3);
+  });
+
+  it("with a custom loader: a check waits out the update() in flight, then shares the next one", async () => {
+    const ends: (() => void)[] = [];
+    const update = vi.fn(
+      () =>
+        new Promise<{ updated: boolean }>((resolve) =>
+          ends.push(() => resolve({ updated: false })),
+        ),
+    );
+    const cms = createCMS({
+      blocks: docsBlocks(),
+      content: { load: async () => docsSnapshot(), update },
+    });
+    void cms.update();
+    const checks = ids(cms);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(update).toHaveBeenCalledTimes(1);
+    ends[0]!();
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    ends[1]!();
+    expect(new Set(await checks).size).toBe(1);
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("revisions that can't be read don't pile up in the place of good ones", async () => {
+  const api = cdn();
+  for (const title of ["One", "Two", "Three"]) await api.publish(content(title));
+  const source = hosted();
+  for (const n of [1, 2]) await source.revision(revisionId(n));
+  for (const n of [7, 8, 9]) await unavailable(source.revision(revisionId(n)));
+  api.fetch.mockClear();
+  for (const n of [1, 2]) await source.revision(revisionId(n));
+  expect(api.fetch).not.toHaveBeenCalled();
 });
 
 describe("polls", () => {
@@ -535,11 +674,9 @@ describe("polls", () => {
     await api.publish(content("One"));
     const source = hosted();
     const held = await source.current();
-    const down = () => Promise.resolve(new Response("down", { status: 500 }));
-    for (let n = 0; n < 3; n++) api.fetch.mockImplementationOnce(down);
+    api.fetch.mockResolvedValueOnce(new Response("down", { status: 500 }));
     await expect(source.poll()).rejects.toBeInstanceOf(ContentUnavailableError);
-    const refused = () => Promise.reject(new TypeError("fetch failed"));
-    for (let n = 0; n < 3; n++) api.fetch.mockImplementationOnce(refused);
+    api.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
     await expect(source.poll()).rejects.toBeInstanceOf(ContentUnavailableError);
     api.remove("latest.json");
     await expect(source.poll()).rejects.toBeInstanceOf(ContentUnavailableError);

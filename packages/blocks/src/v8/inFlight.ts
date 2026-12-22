@@ -12,6 +12,8 @@ import { ContentUnavailableError } from "./errors.ts";
 
 export class InFlight<T> {
   #held: { promise: Promise<T>; until: number } | undefined;
+  /** Attempts that ended, settled or past their deadline: callers that shared one read the same number. */
+  ended = 0;
 
   /** `onStart` gets each attempt started (`keepAlive`, for one later requests may join). */
   constructor(
@@ -29,11 +31,8 @@ export class InFlight<T> {
     if (joined !== undefined) return joined;
     const attempt = { promise: work(), until: Date.now() + deadlineMs };
     this.#held = attempt;
-    // By identity: an attempt that was replaced frees nothing.
-    const free = () => {
-      if (this.#held === attempt) this.#held = undefined;
-    };
-    attempt.promise.then(free, free);
+    const end = () => this.#end(attempt);
+    attempt.promise.then(end, end);
     this.onStart?.(attempt.promise);
     return attempt.promise;
   }
@@ -43,13 +42,20 @@ export class InFlight<T> {
     await this.#join()?.catch(() => {});
   }
 
+  /** By identity: an attempt that was replaced frees nothing. */
+  #end(attempt: object): void {
+    if (this.#held !== attempt) return;
+    this.#held = undefined;
+    this.ended++;
+  }
+
   #join(): Promise<T> | undefined {
     const held = this.#held;
     const left = held === undefined ? 0 : held.until - Date.now();
     if (held === undefined || left <= 0) return undefined;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.#held === held) this.#held = undefined;
+        this.#end(held);
         reject(new ContentUnavailableError("timeout", `${this.label}: no answer in time`));
       }, left);
       (timer as unknown as { unref?: () => void }).unref?.();

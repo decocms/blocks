@@ -7,7 +7,8 @@ With `createCMS({ blocks, site })`, content is never in the bundle. The site rea
 ## The release index
 
 - The first request loads `latest.json`, the current release's index. Requests that arrive meanwhile
-  share that one load. Each fetch has 10 s.
+  share that one load. It makes up to three attempts of 3 s; for a few seconds after they all fail,
+  requests make one. A block's fetch has 10 s.
 - If that first load fails, a 404 included (the site was never published), clients answer
   `LOADER_FAILED` with a `ContentUnavailableError` cause. There is no bundled fallback and never an
   empty site. A failed load isn't kept: the next request tries again.
@@ -15,7 +16,8 @@ With `createCMS({ blocks, site })`, content is never in the bundle. The site rea
   minimum 5 000 ms, plus or minus up to 1 s). A request starts the check and never waits for it. The
   check sends `If-None-Match`, so an unchanged index is a 304.
 - A read is adopted only if its `sequence` is higher than the one held, so a stale CDN answer never
-  moves the site backwards. A failed check keeps the last good index.
+  moves the site backwards. A failed check keeps the last good index,
+  and the next check is its retry.
 
 So a publish shows on a given isolate within about 70 s, without a deploy.
 

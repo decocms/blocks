@@ -64,8 +64,8 @@ export class ContentStore {
   #release: Promise<IndexedContent> | undefined;
   /** A custom loader's `update()` in flight; a hosted source shares its own reads. */
   readonly #updating = new InFlight<{ updated: boolean }>("release check");
-  /** What the last release check resolved with, which its callers share. */
-  #lastCheck: { updated: boolean } | undefined;
+  /** The attempts that had ended at the last release check: its callers read the same number. */
+  #lastEnded = 0;
   /**
    * Release checks a request can share (`checkRelease`): how many ended (a
    * check's id is handed out only once it ended), and this store's prefix
@@ -253,9 +253,11 @@ export class ContentStore {
    * the request right after a publish always checks. One request shares one
    * check: the binding passes the id on to the host check and every draft
    * read (`waitForCheck`), so a preview request reads `latest.json` once.
-   * Never rejects (`update()` doesn't), and a check that hangs ends with the
-   * loader's deadline, leaving the release held. Release reads never
-   * come here: they keep the background check.
+   * Never rejects (`update()` doesn't). A hosted check that hangs ends with its
+   * timeout, leaving the release held; a custom loader's `update()` has no
+   * timeout, so the request that started a hung one waits on it, and the
+   * others move on at its deadline. Release reads never come here: they keep
+   * the background check.
    *
    * Given the id of a check this store made (one a proxy in front made for
    * the same request, say; an id is handed out once its check ended), it
@@ -265,10 +267,12 @@ export class ContentStore {
   async checkRelease(releaseCheck?: string | null): Promise<string> {
     if (!this.updatable) return this.#checkId(0);
     if (typeof releaseCheck === "string" && this.#madeCheck(releaseCheck)) return releaseCheck;
-    const check = await this.#check(true);
-    // Requests that shared a check share its id.
-    if (check !== this.#lastCheck) {
-      this.#lastCheck = check;
+    await this.#check(true);
+    const source = this.#source;
+    const ended = isHostedSource(source) ? source.readsEnded : this.#updating.ended;
+    // Requests that shared a check, failed or not, share its id.
+    if (ended !== this.#lastEnded) {
+      this.#lastEnded = ended;
       const n = ++this.#checksDone;
       // Reads under checks older than the one before this are dropped: their requests are over or nearly.
       for (const read of this.#draftReads.keys()) {

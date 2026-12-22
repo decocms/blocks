@@ -1018,15 +1018,8 @@ describe("draft previews", () => {
     expect(await Promise.race([read.then(() => "rendered"), flush(50).then(() => "waiting")])).toBe(
       "waiting",
     );
-    const expire = () => {
-      for (const controller of timeouts.splice(0)) {
-        controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
-      }
-    };
-    expire();
-    for (let retry = 1; retry <= 2; retry++) {
-      await vi.waitFor(() => expect(timeouts).toHaveLength(1));
-      expire();
+    for (const controller of timeouts) {
+      controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
     }
     expect(await read).toEqual(["A"]);
   });

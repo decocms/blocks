@@ -684,7 +684,9 @@ describe("warning and error logs over OTLP", () => {
       vi.setSystemTime(20_000);
       pipeline.error("taken over", {});
       expect(tasks).toHaveLength(1);
+      vi.setSystemTime(30_000); // the late task finds its window over and runs at once
       await dead?.();
+      vi.setSystemTime(39_999);
       pipeline.error("after the late task", {});
       expect(tasks).toHaveLength(1);
       const background = Promise.all(tasks.splice(0).map((task) => task()));
