@@ -1109,3 +1109,83 @@ describe("toProduct — displayedVariantId / maxImages", () => {
 		expect(JSON.stringify(after)).toBe(JSON.stringify(before));
 	});
 });
+
+describe("Intelligent Search origin", () => {
+	const makeSku = () =>
+		({
+			itemId: "SKU1",
+			name: "Test SKU",
+			referenceId: [{ Key: "RefId", Value: "REF-SKU1" }],
+			images: [{ imageUrl: "https://img.com/1.jpg", imageText: "Front", imageLabel: "front" }],
+			videos: [],
+			variations: [{ name: "Cor", values: ["Preto"] }],
+			sellers: [
+				{
+					sellerId: "1",
+					sellerName: "Seller One",
+					commertialOffer: {
+						AvailableQuantity: 10,
+						Price: 99.9,
+						ListPrice: 129.9,
+						spotPrice: 89.9,
+						PriceValidUntil: "2025-12-31",
+						Installments: [],
+						GiftSkuIds: [],
+						teasers: [],
+					},
+				},
+			],
+		}) as any;
+
+	// Same payload Intelligent Search sends; only `origin` changes.
+	const makeProduct = (origin?: string) =>
+		({
+			...(origin === undefined ? {} : { origin }),
+			productId: "PROD1",
+			productName: "Test Product",
+			brand: "TestBrand",
+			linkText: "test-product",
+			categories: ["/Electronics/"],
+			categoriesIds: ["/1/"],
+			categoryId: "1",
+			productClusters: [{ id: "100", name: "Novo" }],
+			clusterHighlights: [{ id: "100", name: "Novo" }],
+			specificationGroups: [],
+			items: [makeSku()],
+		}) as any;
+
+	const options = { baseUrl: "https://example.com", priceCurrency: "BRL" };
+
+	const clusters = (product: Product) =>
+		(product.additionalProperty ?? []).filter((p) => p.name === "cluster");
+
+	it.each(["intsch", "a-future-origin", undefined])(
+		"reads origin %s the same as intelligent-search",
+		(origin) => {
+			const expected = toProduct(makeProduct("intelligent-search"), makeSku(), 0, options);
+			expect(toProduct(makeProduct(origin), makeSku(), 0, options)).toEqual(expected);
+			expect(toProductShelf(makeProduct(origin), makeSku(), 0, options)).toEqual(
+				toProductShelf(makeProduct("intelligent-search"), makeSku(), 0, options),
+			);
+		},
+	);
+
+	it("keeps cluster names as text for origin intsch", () => {
+		const product = toProduct(makeProduct("intsch"), makeSku(), 0, options);
+		expect(clusters(product)).toEqual([
+			expect.objectContaining({ propertyID: "100", value: "Novo", description: "highlight" }),
+		]);
+	});
+
+	it("still reads a legacy catalog product (cluster map, no origin) as legacy", () => {
+		const legacy = {
+			...makeProduct(),
+			productClusters: { "100": "Novo" },
+			clusterHighlights: { "100": "Novo" },
+		};
+		const product = toProduct(legacy, makeSku(), 0, options);
+		expect(clusters(product)).toEqual([
+			expect.objectContaining({ propertyID: "100", value: "Novo", description: "highlight" }),
+		]);
+	});
+});
