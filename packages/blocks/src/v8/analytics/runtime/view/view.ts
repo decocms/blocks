@@ -24,7 +24,7 @@ import { heatCore } from "./heat-core.ts";
 
 export const VIEW_PROTOCOL = 1;
 /** Optional messages this build understands, announced in `ready` so the parent offers only those. */
-export const FEATURES = ["interact"];
+export const FEATURES = ["interact", "controls"];
 export const ALLOWED_PARENT =
   /^(https:\/\/([a-z0-9-]+\.)*decocms\.com|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/;
 export const ALLOWED_OPENER =
@@ -108,7 +108,11 @@ export function startView(win: Window = window) {
     padding: 7px 11px; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,.18); max-width: calc(100% - 20px); }
   .__block div b { font-weight: 700; }
   .__hl { position: absolute; display: none; box-sizing: border-box; border: 2px solid #fff; border-radius: 6px;
-    box-shadow: 0 0 0 2px #111418, 0 0 0 9999px rgba(17,20,24,.18); }`;
+    box-shadow: 0 0 0 2px #111418, 0 0 0 9999px rgba(17,20,24,.18); }
+  .__ctl { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483001; cursor: pointer;
+    font: 600 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif; color: #111418; background: #fff; border: 0;
+    padding: 10px 16px; border-radius: 999px; box-shadow: 0 0 0 1px rgba(17,20,24,.2), 0 4px 16px rgba(0,0,0,.2); }
+  .__ctl[aria-pressed=true] { color: #fff; background: #111418; }`;
   const mk = (cls: string, tag = "div") => {
     const e = doc.createElement(tag);
     e.className = cls;
@@ -120,7 +124,11 @@ export function startView(win: Window = window) {
     marks = mk("__marks"),
     hl = mk("__hl");
   for (const c of [canvas, wash, marks, hl]) layer.appendChild(c);
-  const ours = (x: Node | null) => !!x && (x === layer || layer.contains(x) || x === css);
+  /** The interact switch a window shows on the page itself: the reader is here, not in Studio. */
+  const ctl = mk("__ctl", "button") as HTMLButtonElement;
+  ctl.type = "button";
+  const ours = (x: Node | null) =>
+    !!x && (x === layer || layer.contains(x) || x === css || x === ctl || ctl.contains(x));
 
   let data: ViewData | null = null;
   let index = new Map<string, Element>(); // `${root}|${el decimal}` -> live element
@@ -604,6 +612,13 @@ export function startView(win: Window = window) {
     ev.preventDefault();
     ev.stopPropagation();
   };
+  const setLive = (on: boolean) => {
+    if (on === live) return;
+    live = on;
+    root.classList.toggle("__hm-live", on);
+    ctl.setAttribute("aria-pressed", String(on));
+    soon();
+  };
   /** What a click's link would do. 2: load another document (another origin or path, or a
    *  target): blocked. 1: only the query differs, the shape of a "load more" built as
    *  `<a href="?page=2" hx-get=...>`: the click reaches the page so its script can load the next
@@ -630,6 +645,12 @@ export function startView(win: Window = window) {
   doc.addEventListener(
     "click",
     (ev) => {
+      if (ev.composedPath().includes(ctl)) {
+        block(ev);
+        setLive(!live);
+        post({ t: "interact", on: live });
+        return;
+      }
       if (live && linkKind(ev) < 2) {
         if (!baseH) baseH = Math.max(doc.body.scrollHeight, root.scrollHeight);
         return;
@@ -695,12 +716,12 @@ export function startView(win: Window = window) {
       data = m.d as ViewData;
       want = new Set(data.elements.map((x) => `${x.root}|${dec(String(x.el))}`));
       soon();
-    } else if (m.t === "interact") {
-      const on = m.on === true;
-      if (on === live) return;
-      live = on;
-      root.classList.toggle("__hm-live", on);
-      soon();
+    } else if (m.t === "interact") setLive(m.on === true);
+    else if (m.t === "controls" && typeof m.interact === "string") {
+      ctl.textContent = m.interact;
+      ctl.setAttribute("aria-pressed", String(live));
+      if (!css.isConnected) (doc.head ?? root).appendChild(css);
+      if (!ctl.isConnected) doc.body.appendChild(ctl);
     } else if (m.t === "highlight") {
       active = typeof m.key === "string" ? m.key : null;
       paint(!!m.scroll);
@@ -715,6 +736,7 @@ export function startView(win: Window = window) {
       stop();
       layer.remove();
       css.remove();
+      ctl.remove();
     }
   });
   // Exposed for tests only: the hash this view computes for an element, same as the runtime's.
