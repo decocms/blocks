@@ -22,6 +22,11 @@
  * their path and the name rule are here too (`./widget.ts`): the site's side
  * is `WidgetHost` in `@decocms/blocks/widget`.
  *
+ * Editing a section inside the preview (`deco:edit:ready`, `deco:edit:start`,
+ * ...) is here too (`./edit.ts`): the page's side is the edit session in
+ * `@decocms/blocks/edit`, with its React components in
+ * `@decocms/blocks/edit/react`.
+ *
  * `blockMeta`/`indexEntry` compute a hosted revision index's entries (the
  * SDK's own browser-safe module, shared with Studio and the CLI);
  * `META_VERSION` is the `metaVersion` an index they computed carries, and
@@ -79,6 +84,29 @@ export {
   type ContentClientOptions,
   createContentClient,
 } from "./client.ts";
+export {
+  EDIT_ASSET_KINDS,
+  EDIT_CAPABILITY,
+  EDIT_MANIFEST_KEY_ATTRIBUTE,
+  EDIT_MAX_CHANGE_BYTES,
+  EDIT_MESSAGE,
+  EDIT_PROTOCOL_VERSION,
+  EDIT_SECTION_INDEX_ATTRIBUTE,
+  type EditAssetKind,
+  type EditAssetMessage,
+  type EditChangeMessage,
+  type EditErrorMessage,
+  type EditorToEditMessage,
+  type EditPickAssetMessage,
+  type EditReadyMessage,
+  type EditRejectedMessage,
+  type EditSavedMessage,
+  type EditSectionProps,
+  type EditStartMessage,
+  type EditStopMessage,
+  type EditToEditorMessage,
+  type EditUpdateMessage,
+} from "./edit.ts";
 export * from "./errors.ts";
 export * from "./keys.ts";
 export * from "./storage.ts";

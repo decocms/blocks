@@ -54,6 +54,13 @@
 		"!src/**/__conformance__",
 		"!src/v8/testFixtures.ts"
 	],
+	"sideEffects": [
+		"./bin/**",
+		"./src/v8/analytics/**",
+		"./dist/v8/analytics/**",
+		"./src/v8/cli/main.ts",
+		"./dist/v8/cli/main.js"
+	],
 	"bin": {
 		"deco": "./bin/deco.js"
 	},
@@ -77,6 +84,16 @@
 			"types": "./dist/v8/cli/index.d.ts",
 			"source": "./src/v8/cli/index.ts",
 			"default": "./dist/v8/cli/index.js"
+		},
+		"./edit": {
+			"types": "./dist/edit/index.d.ts",
+			"source": "./src/edit/index.ts",
+			"default": "./dist/edit/index.js"
+		},
+		"./edit/react": {
+			"types": "./dist/edit/react/index.d.ts",
+			"source": "./src/edit/react/index.ts",
+			"default": "./dist/edit/react/index.js"
 		},
 		"./experiments": {
 			"types": "./dist/v8/experiments.d.ts",

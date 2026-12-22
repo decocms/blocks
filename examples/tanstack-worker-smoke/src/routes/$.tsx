@@ -1,22 +1,16 @@
 import { Suspense } from "react";
+import { EditableSection } from "@decocms/blocks/edit/react";
 import { Await, createFileRoute } from "@tanstack/react-router";
-import HotspotBannerView from "../HotspotBanner";
-import ProductHero from "../ProductHero";
-import PromoBanner from "../PromoBanner";
 import type { BlockDescriptor } from "../model";
 import { loadPage } from "../page.functions";
+import { views } from "../views";
 
-// Maps each descriptor to its component. Add a case per block type.
+// Renders each descriptor through the view registry, in a <section data-manifest-key>: in the
+// deco Editor's preview, a section whose view has an `Edit` is edited in place.
 function View({ block }: { block: BlockDescriptor | BlockDescriptor[] }) {
   if (Array.isArray(block)) return block.map((item, index) => <View key={index} block={item} />);   // the chosen variant of the whole list
-  switch (block.component) {
-    case "promo-banner":
-      return <PromoBanner {...block.props} />;
-    case "product-hero":
-      return <ProductHero {...block.props} />;
-    case "hotspot-banner":
-      return <HotspotBannerView {...block.props} />;
-  }
+  const view = views[block.component];
+  return view ? <EditableSection manifestKey={block.component} view={view} props={block.props} /> : null;
 }
 
 export const Route = createFileRoute("/$")({

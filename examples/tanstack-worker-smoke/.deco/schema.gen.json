@@ -176,6 +176,24 @@
           "href": {
             "type": "string",
             "title": "Href"
+          },
+          "perks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "title": "Label"
+                }
+              },
+              "required": [
+                "label"
+              ],
+              "titleBy": "label"
+            },
+            "nullable": true,
+            "title": "Perks"
           }
         },
         "required": [

@@ -15,7 +15,12 @@
           "rule": { "__resolveType": "experiment", "name": "promo-copy" },
           "value": {
             "__resolveType": "lazy",
-            "value": { "__resolveType": "promo-banner", "title": "Free shipping on every order", "href": "/shipping" }
+            "value": {
+              "__resolveType": "promo-banner",
+              "title": "Free shipping on every order",
+              "href": "/shipping",
+              "perks": [{ "label": "Free returns" }, { "label": "Ships in 24 hours" }]
+            }
           }
         },
         {

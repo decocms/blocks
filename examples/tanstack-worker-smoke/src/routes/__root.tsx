@@ -1,5 +1,6 @@
 import { DecoDocument } from "@decocms/tanstack/react";
 import { createRootRoute } from "@tanstack/react-router";
+import { views } from "../views";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -9,5 +10,6 @@ export const Route = createRootRoute({
       { title: "Deco example" },
     ],
   }),
-  component: () => <DecoDocument site="tanstack-worker-smoke" />,
+  // With the views, the deco Editor can edit a section that exports `Edit` in place, in its preview.
+  component: () => <DecoDocument site="tanstack-worker-smoke" views={views} />,
 });
