@@ -21,12 +21,7 @@ import {
   overlayDraft,
 } from "./draftChanges.ts";
 import { errors, isResolutionError } from "./errors.ts";
-import {
-  type HostedSource,
-  isHostedSource,
-  previewHostsOf,
-  type ReleasePreviewHosts,
-} from "./hostedSource.ts";
+import { isHostedSource, previewHostsOf, type ReleasePreviewHosts } from "./hostedSource.ts";
 import { InFlight } from "./inFlight.ts";
 import { isPlainObject } from "./json.ts";
 import type { Selection } from "./pin.ts";
@@ -67,9 +62,10 @@ export function isSnapshot(content: unknown): content is Snapshot {
 export class ContentStore {
   #source: Snapshot | Loader;
   #release: Promise<IndexedContent> | undefined;
-  readonly #updating = new InFlight<{ updated: boolean }>("release check", IN_FLIGHT_DEADLINE_MS);
-  /** The check a draft read waits on when one was already running when it arrived (see `checkRelease`). */
-  readonly #queued = new InFlight<string>("release check", 2 * IN_FLIGHT_DEADLINE_MS);
+  /** A custom loader's `update()` in flight; a hosted source shares its own reads. */
+  readonly #updating = new InFlight<{ updated: boolean }>("release check");
+  /** What the last release check resolved with, which its callers share. */
+  #lastCheck: { updated: boolean } | undefined;
   /**
    * Release checks a request can share (`checkRelease`): how many ended (a
    * check's id is handed out only once it ended), and this store's prefix
@@ -223,28 +219,28 @@ export class ContentStore {
     return previewHostsOf(snapshot?.previewHosts) ?? "local";
   }
 
-  /**
-   * Asks the source for newer content; never throws, and concurrent calls
-   * share one check. A check whose request went away is replaced once past its
-   * deadline (./inFlight.ts).
-   */
+  /** Asks the source for newer content; never throws, and concurrent calls share one check. */
   update(): Promise<{ updated: boolean }> {
+    return this.#check(false);
+  }
+
+  /** `update()`; with `fresh`, never by a check that started before this call. */
+  async #check(fresh: boolean): Promise<{ updated: boolean }> {
     const source = this.#source;
-    if (!this.updatable) return Promise.resolve({ updated: false });
-    const joined = this.#updating.join();
-    if (joined !== undefined) return joined.catch(() => ({ updated: false }));
-    return this.#updating.start(async () => {
-      try {
-        if (isHostedSource(source)) return await (source as HostedSource).poll();
+    if (!this.updatable) return { updated: false };
+    try {
+      if (isHostedSource(source)) return await source.poll(fresh);
+      if (fresh) await this.#updating.idle();
+      return await this.#updating.run(async () => {
         const result = await (source as Loader).update?.();
         const updated = result?.updated === true;
         // `#latest` stays: settings keep the release that was serving until the next one loads.
         if (updated) this.#release = undefined;
         return { updated };
-      } catch {
-        return { updated: false };
-      }
-    });
+      }, IN_FLIGHT_DEADLINE_MS);
+    } catch {
+      return { updated: false };
+    }
   }
 
   /**
@@ -258,7 +254,7 @@ export class ContentStore {
    * check: the binding passes the id on to the host check and every draft
    * read (`waitForCheck`), so a preview request reads `latest.json` once.
    * Never rejects (`update()` doesn't), and a check that hangs ends with the
-   * loader's fetch timeout, leaving the release held. Release reads never
+   * loader's deadline, leaving the release held. Release reads never
    * come here: they keep the background check.
    *
    * Given the id of a check this store made (one a proxy in front made for
@@ -266,26 +262,20 @@ export class ContentStore {
    * resolves with that id at once; any other id is ignored and a check is
    * made.
    */
-  checkRelease(releaseCheck?: string | null): Promise<string> {
-    if (!this.updatable) return Promise.resolve(this.#checkId(0));
-    if (typeof releaseCheck === "string" && this.#madeCheck(releaseCheck)) {
-      return Promise.resolve(releaseCheck);
+  async checkRelease(releaseCheck?: string | null): Promise<string> {
+    if (!this.updatable) return this.#checkId(0);
+    if (typeof releaseCheck === "string" && this.#madeCheck(releaseCheck)) return releaseCheck;
+    const check = await this.#check(true);
+    // Requests that shared a check share its id.
+    if (check !== this.#lastCheck) {
+      this.#lastCheck = check;
+      const n = ++this.#checksDone;
+      // Reads under checks older than the one before this are dropped: their requests are over or nearly.
+      for (const read of this.#draftReads.keys()) {
+        if (read < n - 1) this.#draftReads.delete(read);
+      }
     }
-    const running = this.#updating.join();
-    if (running === undefined) return this.#startCheck();
-    const queued = this.#queued.join();
-    if (queued !== undefined) {
-      running.catch(() => {}); // not awaited here
-      // Still pending at its deadline, its request went away: check for this one.
-      return queued.catch(() => this.#startCheck());
-    }
-    return this.#queued.start((release) => {
-      const check = () => {
-        release();
-        return this.#startCheck();
-      };
-      return running.then(check, check);
-    });
+    return this.#checkId(this.#checksDone);
   }
 
   /**
@@ -298,17 +288,6 @@ export class ContentStore {
     return this.checkRelease(releaseCheck).then(() => undefined);
   }
 
-  #startCheck(): Promise<string> {
-    return this.update().then(() => {
-      const n = ++this.#checksDone;
-      // Reads under checks older than the one before this are dropped: their requests are over or nearly.
-      for (const check of this.#draftReads.keys()) {
-        if (check < n - 1) this.#draftReads.delete(check);
-      }
-      return this.#checkId(n);
-    });
-  }
-
   /**
    * A draft's files (its index, then every file it lists). Reads under one
    * release check share one read: the check's id is handed to every draft
@@ -317,7 +296,7 @@ export class ContentStore {
    * once and every part of it sees the same save. A read under a check starts
    * only after the check ended, so it is never older than any request that
    * shares it. A failed read isn't shared, and reads under old checks are
-   * dropped once newer checks end (`#startCheck`): nothing from `drafts/`
+   * dropped once newer checks end (`checkRelease`): nothing from `drafts/`
    * serves a later request. Without a check id this store made (or for a
    * source that can't change, whose checks are all one), every read is its
    * own.

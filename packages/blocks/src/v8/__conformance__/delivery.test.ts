@@ -1024,8 +1024,10 @@ describe("draft previews", () => {
       }
     };
     expire();
-    await vi.waitFor(() => expect(timeouts).toHaveLength(1)); // its one retry
-    expire();
+    for (let retry = 1; retry <= 2; retry++) {
+      await vi.waitFor(() => expect(timeouts).toHaveLength(1));
+      expire();
+    }
     expect(await read).toEqual(["A"]);
   });
 

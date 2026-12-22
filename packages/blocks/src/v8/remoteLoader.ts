@@ -28,9 +28,7 @@
  *   three at a time, since a revision never changes. Bodies by hash as usual.
  * - Each fetch has 10 s (headers and body), sends no credential, and refuses
  *   a body over 16 MiB while it downloads. Unknown keys are ignored.
- *   `latest.json` splits its 10 s in two: 3 s, then one retry with the rest.
- * - A shared read holds its slot for 11 s at most (./inFlight.ts): one whose
- *   request went away is replaced by the next request, never awaited forever.
+ *   `latest.json` has 3 s, and up to three attempts per caller (`#read`).
  * - `previewHosts`: as before, from the last `latest.json` read whose index
  *   was adopted (a 304, or a stale answer with a lower or equal `sequence`,
  *   keeps the list it had). A site with no `latest.json` yet (a 404), or one without
@@ -71,10 +69,12 @@ const TEST_DELIVERY_ORIGIN = Symbol.for("decocms.blocks.test.deliveryOrigin");
 
 const INSTANCE_PREFIX = "decocms.blocks.remote:";
 const FETCH_TIMEOUT_MS = 10_000;
-/** The first try of `latest.json`; its one retry has what is left of `FETCH_TIMEOUT_MS`. */
-const LATEST_FIRST_TIMEOUT_MS = 3_000;
-/** The longest pause before that retry (at least half of it), so isolates that failed together don't retry together. */
-const LATEST_RETRY_PAUSE_MS = 500;
+/** One attempt at `latest.json`: its fetch's timeout and how long it may hold the shared slot. */
+const LATEST_TIMEOUT_MS = 3_000;
+/** Attempts at `latest.json` one caller waits for. */
+const LATEST_ATTEMPTS = 3;
+/** The longest pause before retrying a fast failure (the shortest is half of it). */
+const RETRY_PAUSE_MS = 500;
 /** The largest index (`latest.json`, a revision's `index.json`) accepted, in bytes of JSON. */
 const MAX_INDEX_BYTES = 16 * 1024 * 1024;
 /** The largest block body accepted, in bytes of JSON. */
@@ -103,6 +103,12 @@ interface LatestRead {
   previewHosts: string[] | undefined;
 }
 
+/** A revision's index once read, and the read itself. */
+interface RevisionRead {
+  read: InFlight<IndexedContent>;
+  content?: IndexedContent;
+}
+
 class RemoteLoader implements Loader, HostedSource {
   readonly [HOSTED] = true as const;
   readonly #site: string;
@@ -112,11 +118,8 @@ class RemoteLoader implements Loader, HostedSource {
   #current: { content: IndexedContent; etag: string | null } | undefined;
   #previous: IndexedContent | undefined;
   /** A read of `latest.json` in flight: the first load, a poll or a preview-hosts read. */
-  readonly #reading = new InFlight<boolean>("latest.json", IN_FLIGHT_DEADLINE_MS);
-  readonly #revisions = new BoundedMap<
-    string,
-    { read: InFlight<IndexedContent>; content?: IndexedContent }
-  >(CACHED_REVISIONS);
+  readonly #reading = new InFlight<{ updated: boolean }>("latest.json", keepAlive);
+  readonly #revisions = new BoundedMap<string, RevisionRead>(CACHED_REVISIONS);
   /**
    * The preview hosts of the held release, from the last read of
    * `latest.json` that was adopted (its list, or `"every"`: a 404, or no
@@ -124,7 +127,6 @@ class RemoteLoader implements Loader, HostedSource {
    * a stale one, leaves the list as it was.
    */
   #hosts: { list: readonly string[] | "every"; at: number } | undefined;
-  readonly #hostsRead = new InFlight<void>("latest.json", IN_FLIGHT_DEADLINE_MS);
   #hostsFailedAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: { site: string; interval?: number }) {
@@ -161,12 +163,13 @@ class RemoteLoader implements Loader, HostedSource {
     return loaded.content;
   }
 
-  async poll(): Promise<{ updated: boolean }> {
+  async poll(fresh = false): Promise<{ updated: boolean }> {
+    if (fresh) await this.#reading.idle();
     if (this.#current === undefined) {
       await this.current();
       return { updated: false };
     }
-    return { updated: await this.#read() };
+    return this.#read();
   }
 
   async revision(id: string): Promise<IndexedContent> {
@@ -174,35 +177,25 @@ class RemoteLoader implements Loader, HostedSource {
     for (const content of [this.#current?.content, this.#previous]) {
       if (content?.revision === id) return content;
     }
-    const held = this.#revisions.get(id);
-    if (held?.content !== undefined) return held.content;
-    const joined = held?.read.join();
-    if (joined !== undefined) return joined;
-    const label = `revision ${id}`;
-    const entry: { read: InFlight<IndexedContent>; content?: IndexedContent } = {
-      read: new InFlight(label, IN_FLIGHT_DEADLINE_MS),
+    const held: RevisionRead = this.#revisions.get(id) ?? {
+      read: new InFlight<IndexedContent>(`revision ${id}`, keepAlive),
     };
-    const pending = entry.read.start(async () => {
+    if (held.content !== undefined) return held.content;
+    this.#revisions.set(id, held);
+    // Shared with later clients; a failed read keeps no content, so the next client tries again.
+    return held.read.run(async () => {
+      const { label } = held.read;
       const response = await request(
         `${deliveryOrigin()}/sites/${this.#sitePath()}/revisions/${id}/index.json`,
         label,
       );
-      const body = await readBody(response, label, MAX_INDEX_BYTES);
-      const content = this.#parseIndex(body, label);
+      const content = this.#parseIndex(await readBody(response, label, MAX_INDEX_BYTES), label);
       if (content.revision !== id) {
         throw new ContentUnavailableError("format", `${label}: names another revision`);
       }
-      entry.content = content;
+      held.content = content;
       return content;
-    });
-    this.#revisions.set(id, entry);
-    // Shared with later clients: kept alive past the request that started it.
-    keepAlive(pending);
-    // A failed read isn't kept, so the next client tries again.
-    pending.catch(() => {
-      if (this.#revisions.get(id) === entry) this.#revisions.delete(id);
-    });
-    return pending;
+    }, IN_FLIGHT_DEADLINE_MS);
   }
 
   /**
@@ -217,29 +210,35 @@ class RemoteLoader implements Loader, HostedSource {
     const maxAge = this.interval ?? PREVIEW_HOSTS_MAX_AGE_MS;
     const stale = known === undefined || Date.now() - known.at >= maxAge;
     if (!peek && stale && Date.now() - this.#hostsFailedAt >= PREVIEW_HOSTS_RETRY_MS) {
-      const read = () =>
-        this.#read().then(
-          () => undefined,
-          () => {
-            // A 404 is an answer (`#readLatest` recorded it), not a failure.
-            if (this.#hosts === known) this.#hostsFailedAt = Date.now();
-          },
-        );
-      await (this.#hostsRead.join()?.catch(() => undefined) ?? this.#hostsRead.start(read));
+      await this.#read().catch(() => {
+        // A 404 is an answer (`#readLatest` recorded it), not a failure.
+        if (this.#hosts === known) this.#hostsFailedAt = Date.now();
+      });
     }
     const list = this.#hosts?.list;
     if (list === undefined) return "unknown";
     return list === "every" ? list : list.slice();
   }
 
-  /** One read of `latest.json` at a time (shared); resolves with whether it adopted a new index. */
-  #read(): Promise<boolean> {
-    const joined = this.#reading.join();
-    if (joined !== undefined) return joined;
-    const pending = this.#reading.start(() => this.#readAndAdopt());
-    // Shared with later requests: kept alive past the request that started it.
-    keepAlive(pending);
-    return pending;
+  /**
+   * Reads `latest.json`, resolving with whether an attempt adopted a new index.
+   * Attempts are shared, one at a time; each caller stays for up to
+   * `LATEST_ATTEMPTS` of them, joining the next one or starting it.
+   */
+  async #read(): Promise<{ updated: boolean }> {
+    for (let left = LATEST_ATTEMPTS - 1, pause = 0; ; left--) {
+      try {
+        return await this.#reading.run(async () => {
+          // Inside the attempt, so callers that failed together share one pause and one request.
+          if (pause > 0) await new Promise<void>((resolve) => later(pause, resolve));
+          return { updated: await this.#readAndAdopt() };
+        }, pause + LATEST_TIMEOUT_MS);
+      } catch (error) {
+        if (left === 0 || !isTransient(error)) throw error;
+        // A timeout has waited enough; a fast failure must not become a hot loop.
+        pause = error.reason === "timeout" ? 0 : RETRY_PAUSE_MS * (0.5 + Math.random() / 2);
+      }
+    }
   }
 
   async #readAndAdopt(): Promise<boolean> {
@@ -264,23 +263,8 @@ class RemoteLoader implements Loader, HostedSource {
     return current !== undefined;
   }
 
-  /** `latest.json`, with one retry of a transient failure, all within `FETCH_TIMEOUT_MS`. */
+  /** `latest.json`, revalidating `etag`: `null` for a 304. */
   async #readLatest(etag: string | null): Promise<LatestRead | null> {
-    const startedAt = Date.now();
-    try {
-      return await this.#fetchLatest(etag, LATEST_FIRST_TIMEOUT_MS);
-    } catch (error) {
-      if (!isTransient(error)) throw error;
-      const pause = LATEST_RETRY_PAUSE_MS * (0.5 + Math.random() / 2);
-      await new Promise<void>((resolve) => later(pause, resolve));
-      const left = FETCH_TIMEOUT_MS - (Date.now() - startedAt);
-      if (left <= 0) throw error;
-      return this.#fetchLatest(etag, left);
-    }
-  }
-
-  /** One GET of `latest.json`, revalidating `etag`: `null` for a 304. */
-  async #fetchLatest(etag: string | null, timeoutMs: number): Promise<LatestRead | null> {
     const label = "latest.json";
     const response = await request(
       `${deliveryOrigin()}/sites/${this.#sitePath()}/latest.json`,
@@ -294,7 +278,7 @@ class RemoteLoader implements Loader, HostedSource {
           this.#hosts = { list: "every", at: Date.now() };
         }
       },
-      timeoutMs,
+      LATEST_TIMEOUT_MS,
     );
     if (response.status === 304) {
       if (this.#hosts !== undefined) this.#hosts = { list: this.#hosts.list, at: Date.now() };
@@ -485,8 +469,8 @@ async function request(
   return response;
 }
 
-/** Worth one more try: no answer, a dropped connection or a 5xx; never a 4xx or a bad body. */
-function isTransient(error: unknown): boolean {
+/** Worth another attempt: no answer, a dropped connection or a 5xx; never a 4xx or a bad body. */
+function isTransient(error: unknown): error is ContentUnavailableError {
   if (!(error instanceof ContentUnavailableError)) return false;
   return error.reason === "timeout" || error.reason === "network" || (error.status ?? 0) >= 500;
 }
@@ -509,11 +493,7 @@ function unavailable(
   const name = error instanceof Error ? error.name : undefined;
   const message = error instanceof Error ? error.message : String(error);
   if (name === "TimeoutError" || name === "AbortError") {
-    return new ContentUnavailableError(
-      "timeout",
-      `${label}: no answer within ${FETCH_TIMEOUT_MS} ms`,
-      { cause: error },
-    );
+    return new ContentUnavailableError("timeout", `${label}: no answer in time`, { cause: error });
   }
   // A connection that drops mid-body is the network's, not the body's.
   const reason = otherwise === "format" && error instanceof TypeError ? "network" : otherwise;

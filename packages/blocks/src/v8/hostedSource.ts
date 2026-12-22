@@ -41,8 +41,10 @@ export interface HostedSource {
   /**
    * Reads `latest.json` again (with `If-None-Match` on the held ETag) and adopts
    * it when its `sequence` is higher. Before the first load, it is that load.
+   * Callers that share an attempt get the same object. `fresh`: never an
+   * attempt that started before this call.
    */
-  poll(): Promise<{ updated: boolean }>;
+  poll(fresh?: boolean): Promise<{ updated: boolean }>;
   /** A published revision's index by id (`revisions/<id>/index.json`), kept a few at a time. */
   revision(id: string): Promise<IndexedContent>;
   /** The preview hosts (see `ReleasePreviewHosts`); `peek` never reads the network. */
