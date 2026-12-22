@@ -86,6 +86,7 @@ How types and JSDoc tags turn into these rules is the `deco-cms-schema` skill.
 
 | Message | Fix |
 |---|---|
+| `required, but empty` | A required text is `""`: fill it, or make the field optional in the type. Nothing is reported inside an optional object whose fields are all empty |
 | `can never be picked: variants[i] has an always rule` | Variants after an `always` rule are dead: reorder or delete |
 | `this campaign rule names no campaign, so it is always false: …` | Name a campaign |
 | `the campaign "<key>" ends before it starts, so it never runs: …` | Fix the dates |
