@@ -28,6 +28,8 @@ const HOSTED_TELEMETRY_ENDPOINT = "https://otel.decocms.com";
 
 const SINK = Symbol.for("decocms.blocks.telemetry");
 const FLUSH_MS = 10_000;
+/** How long a scheduled batch may stay pending (its task waits `FLUSH_MS` at most) before another replaces it. */
+const SCHEDULE_DEADLINE_MS = 2 * FLUSH_MS;
 const MAX_LOGS = 200;
 /** Info events (`event()`) kept per batch, apart from the error logs. */
 const MAX_EVENTS = 100;
@@ -173,7 +175,7 @@ export class TelemetryPipeline {
   #drains = new Set<() => void>();
   #spans: (SpanInput & { spanId: string })[] = [];
   #windowStart = Date.now();
-  #scheduled = false;
+  #scheduled: { at: number } | undefined;
   /** When the last measurement arrived (epoch ms; -Infinity before the first). */
   #lastMeasured = Number.NEGATIVE_INFINITY;
   #sending = new Set<Promise<void>>();
@@ -523,11 +525,17 @@ export class TelemetryPipeline {
     // request, so only then is a request asked to wait the window out.
     const idle = now - this.#lastMeasured >= FLUSH_MS;
     this.#lastMeasured = now;
-    if (this.#scheduled) return;
+    // The task's timer dies with the request that scheduled it: past the
+    // deadline, this measurement schedules another.
+    if (this.#scheduled !== undefined && now - this.#scheduled.at < SCHEDULE_DEADLINE_MS) return;
+    const mine = { at: now };
+    const done = () => {
+      if (this.#scheduled === mine) this.#scheduled = undefined;
+    };
     if (!hasBackgroundHook()) {
-      this.#scheduled = true;
+      this.#scheduled = mine;
       later(FLUSH_MS, () => {
-        this.#scheduled = false;
+        done();
         void this.flush();
       });
       return;
@@ -541,12 +549,12 @@ export class TelemetryPipeline {
     // isolate's open window (< FLUSH_MS of data, failures included) waits for
     // the next measurement, and is lost if the isolate is evicted first.
     if (!idle && now - this.#windowStart < FLUSH_MS) return;
-    this.#scheduled = true;
+    this.#scheduled = mine;
     runInBackground(async () => {
       const remaining = Math.min(FLUSH_MS, FLUSH_MS - (Date.now() - this.#windowStart));
       if (remaining > 0) await new Promise<void>((resolve) => later(remaining, resolve));
       // Measurements during the send must be able to schedule their own batch.
-      this.#scheduled = false;
+      done();
       await this.flush();
     });
   }

@@ -28,6 +28,9 @@
  *   three at a time, since a revision never changes. Bodies by hash as usual.
  * - Each fetch has 10 s (headers and body), sends no credential, and refuses
  *   a body over 16 MiB while it downloads. Unknown keys are ignored.
+ *   `latest.json` too, on a caller's last attempt: with no index held a caller
+ *   makes up to two of 3 s before it (`#read`). A poll makes only the last:
+ *   the next poll is its retry.
  * - `previewHosts`: as before, from the last `latest.json` read whose index
  *   was adopted (a 304, or a stale answer with a lower or equal `sequence`,
  *   keeps the list it had). A site with no `latest.json` yet (a 404), or one without
@@ -40,7 +43,7 @@
 
 import { keepAlive } from "./background.ts";
 import type { BlockIndex, BlockMeta, IndexEntry } from "./blockMeta.ts";
-import { BlockStore, type FetchedBody } from "./blockStore.ts";
+import { BlockStore, type FetchedBody, IN_FLIGHT_DEADLINE_MS } from "./blockStore.ts";
 import { readBoundedJson, readBoundedJsonSized, timeoutSignal } from "./boundedJson.ts";
 import { BoundedMap } from "./boundedMap.ts";
 import { PEEK_RELEASE, peekRelease } from "./content.ts";
@@ -53,6 +56,7 @@ import {
   type ReleasePreviewHosts,
 } from "./hostedSource.ts";
 import { clearGlobals, contentIdentity } from "./identity.ts";
+import { InFlight } from "./inFlight.ts";
 import { isPlainObject } from "./json.ts";
 import { isRevisionId } from "./revisionId.ts";
 import type { Loader, Snapshot } from "./types.ts";
@@ -67,6 +71,17 @@ const TEST_DELIVERY_ORIGIN = Symbol.for("decocms.blocks.test.deliveryOrigin");
 
 const INSTANCE_PREFIX = "decocms.blocks.remote:";
 const FETCH_TIMEOUT_MS = 10_000;
+/**
+ * The attempts at `latest.json` one caller waits for while no index is held:
+ * each one's fetch timeout, which is also how long it may hold the shared slot.
+ * With an index held, which serves meanwhile, it makes only the last. That one
+ * has 10 s, so an origin that is only slow still loads, and still updates.
+ */
+const ATTEMPTS_MS = [3_000, 3_000, 10_000];
+/** The longest pause before retrying a fast failure (the shortest is half of it). */
+const RETRY_PAUSE_MS = 500;
+/** How long after a caller gave up the next ones make only the last attempt: a page loads several times. */
+const GAVE_UP_MS = 5_000;
 /** The largest index (`latest.json`, a revision's `index.json`) accepted, in bytes of JSON. */
 const MAX_INDEX_BYTES = 16 * 1024 * 1024;
 /** The largest block body accepted, in bytes of JSON. */
@@ -95,6 +110,12 @@ interface LatestRead {
   previewHosts: string[] | undefined;
 }
 
+/** A revision's index once read, and the read itself. */
+interface RevisionRead {
+  read: InFlight<IndexedContent>;
+  content?: IndexedContent;
+}
+
 class RemoteLoader implements Loader, HostedSource {
   readonly [HOSTED] = true as const;
   readonly #site: string;
@@ -104,8 +125,8 @@ class RemoteLoader implements Loader, HostedSource {
   #current: { content: IndexedContent; etag: string | null } | undefined;
   #previous: IndexedContent | undefined;
   /** A read of `latest.json` in flight: the first load, a poll or a preview-hosts read. */
-  #reading: Promise<boolean> | undefined;
-  readonly #revisions = new BoundedMap<string, Promise<IndexedContent>>(CACHED_REVISIONS);
+  readonly #reading = new InFlight<{ updated: boolean }>("latest.json", keepAlive);
+  readonly #revisions = new BoundedMap<string, RevisionRead>(CACHED_REVISIONS);
   /**
    * The preview hosts of the held release, from the last read of
    * `latest.json` that was adopted (its list, or `"every"`: a 404, or no
@@ -113,8 +134,9 @@ class RemoteLoader implements Loader, HostedSource {
    * a stale one, leaves the list as it was.
    */
   #hosts: { list: readonly string[] | "every"; at: number } | undefined;
-  #hostsRead: Promise<void> | undefined;
   #hostsFailedAt = Number.NEGATIVE_INFINITY;
+  /** When a caller last ran out of attempts at `latest.json`. */
+  #gaveUpAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: { site: string; interval?: number }) {
     this.#site = options.site;
@@ -150,12 +172,17 @@ class RemoteLoader implements Loader, HostedSource {
     return loaded.content;
   }
 
-  async poll(): Promise<{ updated: boolean }> {
+  async poll(fresh = false): Promise<{ updated: boolean }> {
+    if (fresh) await this.#reading.idle();
     if (this.#current === undefined) {
       await this.current();
       return { updated: false };
     }
-    return { updated: await this.#read() };
+    return this.#read();
+  }
+
+  get readsEnded(): number {
+    return this.#reading.ended;
   }
 
   async revision(id: string): Promise<IndexedContent> {
@@ -163,28 +190,29 @@ class RemoteLoader implements Loader, HostedSource {
     for (const content of [this.#current?.content, this.#previous]) {
       if (content?.revision === id) return content;
     }
-    const held = this.#revisions.get(id);
-    if (held !== undefined) return held;
-    const label = `revision ${id}`;
-    const pending = request(
-      `${deliveryOrigin()}/sites/${this.#sitePath()}/revisions/${id}/index.json`,
-      label,
-    ).then(async (response) => {
-      const body = await readBody(response, label, MAX_INDEX_BYTES);
-      const content = this.#parseIndex(body, label);
+    const held: RevisionRead = this.#revisions.get(id) ?? {
+      read: new InFlight<IndexedContent>(`revision ${id}`, keepAlive),
+    };
+    if (held.content !== undefined) return held.content;
+    this.#revisions.set(id, held);
+    const read = held.read.run(async () => {
+      const { label } = held.read;
+      const response = await request(
+        `${deliveryOrigin()}/sites/${this.#sitePath()}/revisions/${id}/index.json`,
+        label,
+      );
+      const content = this.#parseIndex(await readBody(response, label, MAX_INDEX_BYTES), label);
       if (content.revision !== id) {
         throw new ContentUnavailableError("format", `${label}: names another revision`);
       }
+      held.content = content;
       return content;
+    }, IN_FLIGHT_DEADLINE_MS);
+    // A failed read isn't kept: the next client tries again, and its place is free.
+    read.catch(() => {
+      if (this.#revisions.get(id) === held) this.#revisions.delete(id);
     });
-    this.#revisions.set(id, pending);
-    // Shared with later clients: kept alive past the request that started it.
-    keepAlive(pending);
-    // A failed read isn't kept, so the next client tries again.
-    pending.catch(() => {
-      if (this.#revisions.get(id) === pending) this.#revisions.delete(id);
-    });
-    return pending;
+    return read;
   }
 
   /**
@@ -199,42 +227,48 @@ class RemoteLoader implements Loader, HostedSource {
     const maxAge = this.interval ?? PREVIEW_HOSTS_MAX_AGE_MS;
     const stale = known === undefined || Date.now() - known.at >= maxAge;
     if (!peek && stale && Date.now() - this.#hostsFailedAt >= PREVIEW_HOSTS_RETRY_MS) {
-      this.#hostsRead ??= this.#read()
-        .then(
-          () => undefined,
-          () => {
-            // A 404 is an answer (`#readLatest` recorded it), not a failure.
-            if (this.#hosts === known) this.#hostsFailedAt = Date.now();
-          },
-        )
-        .finally(() => {
-          this.#hostsRead = undefined;
-        });
-      await this.#hostsRead;
+      await this.#read().catch(() => {
+        // A 404 is an answer (`#readLatest` recorded it), not a failure.
+        if (this.#hosts === known) this.#hostsFailedAt = Date.now();
+      });
     }
     const list = this.#hosts?.list;
     if (list === undefined) return "unknown";
     return list === "every" ? list : list.slice();
   }
 
-  /** One read of `latest.json` at a time (shared); resolves with whether it adopted a new index. */
-  #read(): Promise<boolean> {
-    if (this.#reading === undefined) {
-      const pending = this.#readAndAdopt();
-      this.#reading = pending;
-      const settle = () => {
-        if (this.#reading === pending) this.#reading = undefined;
-      };
-      pending.then(settle, settle);
-      // Shared with later requests: kept alive past the request that started it.
-      keepAlive(pending);
+  /**
+   * Reads `latest.json`, resolving with whether an attempt adopted a new index.
+   * Attempts are shared, one at a time; a caller joins the next one or starts
+   * it, until one answers or it has waited for as many as it may.
+   */
+  async #read(): Promise<{ updated: boolean }> {
+    const once = this.#current !== undefined || Date.now() - this.#gaveUpAt < GAVE_UP_MS;
+    const attempts = once ? ATTEMPTS_MS.slice(-1) : ATTEMPTS_MS;
+    for (let n = 0, pause = 0; ; n++) {
+      const timeoutMs = attempts[n] as number;
+      try {
+        return await this.#reading.run(async () => {
+          // Inside the attempt, so callers that failed together share one pause and one request.
+          // Not unref'd: in a script, it may be all that keeps the process up.
+          if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+          return { updated: await this.#readAndAdopt(timeoutMs) };
+        }, pause + timeoutMs);
+      } catch (error) {
+        if (!isTransient(error)) throw error;
+        if (n === attempts.length - 1) {
+          this.#gaveUpAt = Date.now();
+          throw error;
+        }
+        // A timeout has waited enough; a fast failure must not become a hot loop.
+        pause = error.reason === "timeout" ? 0 : RETRY_PAUSE_MS * (0.5 + Math.random() / 2);
+      }
     }
-    return this.#reading;
   }
 
-  async #readAndAdopt(): Promise<boolean> {
+  async #readAndAdopt(timeoutMs: number): Promise<boolean> {
     const held = this.#current;
-    const read = await this.#readLatest(held?.etag ?? null);
+    const read = await this.#readLatest(held?.etag ?? null, timeoutMs);
     if (read === null) return false;
     const current = this.#current;
     const at = Date.now();
@@ -255,7 +289,7 @@ class RemoteLoader implements Loader, HostedSource {
   }
 
   /** `latest.json`, revalidating `etag`: `null` for a 304. */
-  async #readLatest(etag: string | null): Promise<LatestRead | null> {
+  async #readLatest(etag: string | null, timeoutMs: number): Promise<LatestRead | null> {
     const label = "latest.json";
     const response = await request(
       `${deliveryOrigin()}/sites/${this.#sitePath()}/latest.json`,
@@ -269,6 +303,7 @@ class RemoteLoader implements Loader, HostedSource {
           this.#hosts = { list: "every", at: Date.now() };
         }
       },
+      timeoutMs,
     );
     if (response.status === 304) {
       if (this.#hosts !== undefined) this.#hosts = { list: this.#hosts.list, at: Date.now() };
@@ -425,7 +460,7 @@ export function resetRemoteLoaders(): void {
 }
 
 /**
- * GETs `url` (no credentials, 10 s for headers; `If-None-Match: etag` when
+ * GETs `url` (no credentials, `timeoutMs` for headers and body; `If-None-Match: etag` when
  * given). Resolves with a 2xx, or with a 304 to a request that sent an ETag.
  * Every other outcome is a `ContentUnavailableError`: the timeout, the
  * network, any other HTTP status (`onStatus` sees it first).
@@ -435,12 +470,13 @@ async function request(
   label: string,
   etag?: string | null,
   onStatus?: (status: number) => void,
+  timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   let response: Response;
   const headers: Record<string, string> = {};
   if (etag) headers["if-none-match"] = etag;
   try {
-    response = await fetch(url, { headers, signal: timeoutSignal(FETCH_TIMEOUT_MS) });
+    response = await fetch(url, { headers, signal: timeoutSignal(timeoutMs) });
   } catch (error) {
     throw unavailable(label, error, "network");
   }
@@ -456,6 +492,12 @@ async function request(
     });
   }
   return response;
+}
+
+/** Worth another attempt: no answer, a dropped connection or a 5xx; never a 4xx or a bad body. */
+function isTransient(error: unknown): error is ContentUnavailableError {
+  if (!(error instanceof ContentUnavailableError)) return false;
+  return error.reason === "timeout" || error.reason === "network" || (error.status ?? 0) >= 500;
 }
 
 async function readBody(response: Response, label: string, maxBytes: number): Promise<unknown> {
@@ -476,11 +518,7 @@ function unavailable(
   const name = error instanceof Error ? error.name : undefined;
   const message = error instanceof Error ? error.message : String(error);
   if (name === "TimeoutError" || name === "AbortError") {
-    return new ContentUnavailableError(
-      "timeout",
-      `${label}: no answer within ${FETCH_TIMEOUT_MS} ms`,
-      { cause: error },
-    );
+    return new ContentUnavailableError("timeout", `${label}: no answer in time`, { cause: error });
   }
   // A connection that drops mid-body is the network's, not the body's.
   const reason = otherwise === "format" && error instanceof TypeError ? "network" : otherwise;
