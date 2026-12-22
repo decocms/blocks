@@ -12,7 +12,10 @@
  * cookie, not the page's query. Then
  * the router moves to the URL. A route whose loader deps include `__draft`
  * loads again on that move; only the matches it didn't load are invalidated,
- * so the page renders the save once.
+ * so the page renders the save once. A route without a loader (the root,
+ * usually) holds no draft data and its `updatedAt` never moves, and the move
+ * already ran its `beforeLoad`: invalidating it would only run that again
+ * (the site's session calls, a second time per save), so it is left out.
  *
  * The page keeps its scroll position. After every load the router restores
  * the position saved for the URL or scrolls to the top, and `invalidate()`
@@ -32,6 +35,7 @@ import { STUDIO_PAGE_REFRESH } from "../studio.ts";
 
 type StudioPageRefresh = (url: string) => Promise<void>;
 type Router = ReturnType<typeof useRouter>;
+type Match = Router["state"]["matches"][number];
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
@@ -79,6 +83,12 @@ export function StudioRefresh(): null {
 
   useEffect(() => {
     const inPlace = keepScroll(router);
+    const routes = router.routesById as Record<string, { options: { loader?: unknown } }>;
+    // A route the router doesn't list is kept, as before.
+    const hasLoader = (m: Match) => {
+      const route = routes[m.routeId];
+      return route === undefined || route.options.loader !== undefined;
+    };
     const show = async (url: string) => {
       const target = new URL(url, location.href);
       if (target.origin !== location.origin) {
@@ -96,7 +106,7 @@ export function StudioRefresh(): null {
       }
       if (loadedSince === null) return router.invalidate();
       const since = loadedSince;
-      const stale = router.state.matches.filter((m) => m.updatedAt < since);
+      const stale = router.state.matches.filter((m) => m.updatedAt < since && hasLoader(m));
       if (stale.length === 0) return;
       const ids = new Set(stale.map((m) => m.id));
       await router.invalidate({ filter: (m) => ids.has(m.id) });

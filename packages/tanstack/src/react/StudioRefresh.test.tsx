@@ -4,13 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls = vi.hoisted(() => [] as string[]);
-type Match = { id: string; updatedAt: number };
+type Match = { id: string; routeId: string; updatedAt: number };
 const router = vi.hoisted(() => {
   const r = {
     options: { scrollRestoration: true as boolean | (() => boolean) },
     /** What `scrollRestoration` answered while the loaders ran. */
     restorationDuringLoad: [] as unknown[],
     state: { matches: [] as Match[] },
+    /** The routes by id; a route with `loader` has one. */
+    routesById: {} as Record<string, { options: { loader?: () => unknown } }>,
     /** What a navigation loads: the ids it gives a fresh `updatedAt`. */
     reloads: [] as string[],
     navigate: vi.fn(async (opts: { href: string }) => {
@@ -46,9 +48,14 @@ beforeEach(async () => {
   router.navigate.mockClear();
   router.invalidate.mockClear();
   router.state.matches = [
-    { id: "__root__", updatedAt: 0 },
-    { id: "/shoes", updatedAt: 0 },
+    { id: "__root__", routeId: "__root__", updatedAt: 0 },
+    { id: "/shoes", routeId: "/shoes", updatedAt: 0 },
   ];
+  // As on a site: the root has only `beforeLoad`, the page has the loader.
+  router.routesById = {
+    __root__: { options: {} },
+    "/shoes": { options: { loader: () => null } },
+  };
   router.reloads = [];
   router.options.scrollRestoration = true;
   router.restorationDuringLoad = [];
@@ -78,7 +85,7 @@ describe("StudioRefresh", () => {
     expect(calls).toEqual([
       `fetch ${window.location.origin}/deco/_draft?__draft=b`,
       "navigate /shoes?__draft=b",
-      "invalidate __root__,/shoes",
+      "invalidate /shoes",
     ]);
     expect(router.navigate).toHaveBeenCalledWith({
       href: "/shoes?__draft=b",
@@ -109,10 +116,21 @@ describe("StudioRefresh", () => {
     expect(router.invalidate).not.toHaveBeenCalled();
   });
 
-  it("a moved draft pointer only the page depends on: the rest is invalidated, not the page", async () => {
+  it("a moved draft pointer only the page depends on: a route without a loader isn't invalidated", async () => {
     router.reloads = ["/shoes"];
     await slot()!(`${window.location.origin}/shoes?__draft=b`);
-    expect(calls.at(-1)).toBe("invalidate __root__");
+    // The root has no loader: its `updatedAt` never moves, and the navigation already ran its
+    // `beforeLoad`, so invalidating it would only call the site's session functions again.
+    expect(router.invalidate).not.toHaveBeenCalled();
+  });
+
+  it("a moved draft pointer only the page depends on: the other routes with a loader are invalidated", async () => {
+    router.routesById.__root__ = { options: { loader: () => null } };
+    router.state.matches.splice(1, 0, { id: "/_shop", routeId: "/_shop", updatedAt: 0 });
+    router.routesById["/_shop"] = { options: { loader: () => null } };
+    router.reloads = ["/shoes"];
+    await slot()!(`${window.location.origin}/shoes?__draft=b`);
+    expect(calls.at(-1)).toBe("invalidate __root__,/_shop");
   });
 
   it("keeps the page's scroll: restoration is off while it loads, then the site's own again", async () => {
@@ -120,7 +138,6 @@ describe("StudioRefresh", () => {
     expect(router.restorationDuringLoad).toEqual([false]);
     expect(router.options.scrollRestoration).toBe(true);
 
-    router.reloads = ["/shoes"];
     await slot()!(`${window.location.origin}/shoes?__draft=b`);
     expect(router.restorationDuringLoad).toEqual([false, false]);
     expect(router.options.scrollRestoration).toBe(true);
