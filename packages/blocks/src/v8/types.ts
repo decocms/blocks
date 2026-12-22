@@ -289,7 +289,7 @@ export interface CMSConfig {
   /**
    * Your site ID (Studio's site slug): the content is the site's latest
    * release on `delivery.decocms.com`, fetched at runtime (the first client
-   * loads it, with 10 s per fetch; until a load succeeds, clients answer
+   * loads it, in up to three tries of 3 s; until a load succeeds, clients answer
    * `LOADER_FAILED` with a `ContentUnavailableError` cause) and followed
    * every `interval`. Drafts don't need it.
    */
