@@ -80,8 +80,17 @@ export const SCHEMA_OUT_OF_STOCK: ItemAvailability = "https://schema.org/OutOfSt
 const isLegacySku = (sku: LegacySkuVTEX | SkuVTEX): sku is LegacySkuVTEX =>
 	typeof (sku as LegacySkuVTEX).variations?.[0] === "string" || !!(sku as LegacySkuVTEX).Videos;
 
+// `origin` values VTEX Intelligent Search has sent. Since 22/12/2026 some
+// accounts are served by a newer backend that sends "intsch" with the same
+// payload as "intelligent-search".
+const INTELLIGENT_SEARCH_ORIGINS = new Set(["intelligent-search", "intsch"]);
+
+// A product from Intelligent Search has `productClusters` as an array of
+// `{ id, name }`; the legacy catalog API sends a `{ [id]: name }` map. The shape
+// check keeps an Intelligent Search product with an origin not listed above from
+// being read as legacy, which turns every cluster name into an object.
 const isLegacyProduct = (product: ProductVTEX | LegacyProductVTEX): product is LegacyProductVTEX =>
-	product.origin !== "intelligent-search";
+	!INTELLIGENT_SEARCH_ORIGINS.has(product.origin ?? "") && !Array.isArray(product.productClusters);
 
 const getProductGroupURL = (origin: string, { linkText }: { linkText: string }) =>
 	new URL(`/${linkText}/p`, origin);
