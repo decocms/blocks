@@ -112,7 +112,10 @@ export function startView(win: Window = window) {
   .__ctl { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483001; cursor: pointer;
     font: 600 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif; color: #111418; background: #fff; border: 0;
     padding: 10px 16px; border-radius: 999px; box-shadow: 0 0 0 1px rgba(17,20,24,.2), 0 4px 16px rgba(0,0,0,.2); }
-  .__ctl[aria-pressed=true] { color: #fff; background: #111418; }`;
+  .__ctl[aria-pressed=true] { color: #fff; background: #111418; }
+  .__tip { position: fixed; left: 50%; bottom: 62px; transform: translateX(-50%); z-index: 2147483001; pointer-events: none;
+    font: 500 13px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; background: #111418;
+    padding: 7px 11px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: calc(100% - 32px); }`;
   const mk = (cls: string, tag = "div") => {
     const e = doc.createElement(tag);
     e.className = cls;
@@ -127,8 +130,17 @@ export function startView(win: Window = window) {
   /** The interact switch a window shows on the page itself: the reader is here, not in Studio. */
   const ctl = mk("__ctl", "button") as HTMLButtonElement;
   ctl.type = "button";
+  /** Turning the switch on changes nothing you can see until you click, so it says what it does. */
+  const tip = mk("__tip");
+  let tipTimer = 0;
+  const hideTip = () => {
+    win.clearTimeout(tipTimer);
+    tipTimer = 0;
+    tip.remove();
+  };
   const ours = (x: Node | null) =>
-    !!x && (x === layer || layer.contains(x) || x === css || x === ctl || ctl.contains(x));
+    !!x &&
+    (x === layer || layer.contains(x) || x === css || x === ctl || ctl.contains(x) || x === tip);
 
   let data: ViewData | null = null;
   let index = new Map<string, Element>(); // `${root}|${el decimal}` -> live element
@@ -649,6 +661,11 @@ export function startView(win: Window = window) {
         block(ev);
         setLive(!live);
         post({ t: "interact", on: live });
+        hideTip();
+        if (live && tip.textContent) {
+          doc.body.appendChild(tip);
+          tipTimer = win.setTimeout(hideTip, 2500);
+        }
         return;
       }
       if (live && linkKind(ev) < 2) {
@@ -720,6 +737,7 @@ export function startView(win: Window = window) {
     else if (m.t === "controls" && typeof m.interact === "string") {
       ctl.textContent = m.interact;
       ctl.setAttribute("aria-pressed", String(live));
+      tip.textContent = typeof m.hint === "string" ? m.hint : "";
       if (!css.isConnected) (doc.head ?? root).appendChild(css);
       if (!ctl.isConnected) doc.body.appendChild(ctl);
     } else if (m.t === "highlight") {
@@ -737,6 +755,7 @@ export function startView(win: Window = window) {
       layer.remove();
       css.remove();
       ctl.remove();
+      hideTip();
     }
   });
   // Exposed for tests only: the hash this view computes for an element, same as the runtime's.
