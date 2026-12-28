@@ -157,7 +157,7 @@ On a host that may not preview, the page renders the release. `?__draft=off`
 ends a preview on any host.
 
 `preview.draftHosts` replaces the hosts a draft pointer may point at
-(default: `.decocms.com` and loopback).
+(default: `delivery.decocms.com`, `local.studio.decocms.com` and loopback).
 
 ## Debugging a draft that shows the published page
 

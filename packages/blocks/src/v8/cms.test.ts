@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCMS, instanceOf, resetForTests } from "./cms";
+import { draftFolderUrl } from "./draftChanges";
 import { docsBlocks, docsSnapshot, fakeStudio } from "./testFixtures";
 import type { Loader, Snapshot } from "./types";
 
@@ -699,6 +700,27 @@ describe("preview.draftHosts", () => {
     );
     const studio = "delivery.decocms.com/sites/acme/drafts/x/index.json@1";
     expect((await own.forDraft(studio).resolve("SummerSEO"))[1]?.code).toBe("LOADER_FAILED");
+  });
+
+  it("takes only this site's drafts, from delivery.decocms.com by default", () => {
+    const at = (path: string) => ({ host: "delivery.decocms.com", path, version: "1" });
+    const index = "/sites/acme/drafts/x/index.json";
+    expect(draftFolderUrl(at(index), undefined, "acme")).toBe(
+      "https://delivery.decocms.com/sites/acme/drafts/x/",
+    );
+    expect(draftFolderUrl(at(index))).toBe("https://delivery.decocms.com/sites/acme/drafts/x/");
+    for (const path of [
+      "/sites/other/drafts/x/index.json", // another site's draft
+      "/sites/acme/drafts/x/../../../other/drafts/x/index.json",
+      "/sites/acme/drafts/%2e%2e/index.json",
+      "/sites/acme/x/index.json",
+    ]) {
+      expect(() => draftFolderUrl(at(path), undefined, "acme"), path).toThrow();
+    }
+    // hosts under .decocms.com other than delivery aren't draft hosts by default
+    for (const host of ["h.preview.decocms.com", "studio.decocms.com"]) {
+      expect(draftFolderUrl({ host, path: index, version: "1" })).toBeNull();
+    }
   });
 
   it("reads no DECO_PREVIEW_API_DOMAINS", async () => {

@@ -2,15 +2,17 @@
  * Draft previews (see /next/content-delivery#draft-previews): what a draft
  * pointer names, how the SDK reads it and how a draft is laid over production.
  *
- * - The pointer's host must fall under one of the draft hosts (the same rule
- *   as v7's preview API domains): by default `*.decocms.com` (Studio, the
- *   delivery CDN, `local.studio.decocms.com`) and the loopback hosts;
+ * - The pointer's host must fall under one of the draft hosts: by default the
+ *   delivery CDN (`delivery.decocms.com`), `local.studio.decocms.com` and the
+ *   loopback hosts;
  *   `createCMS({ preview: { draftHosts } })` replaces the list. Any other host
  *   is refused before anything is fetched.
  * - The pointer's path is a draft folder's index,
  *   `/sites/<site>/drafts/<slug>/index.json` (`{ names: [...] }`, the names
- *   the draft holds); a path that doesn't end in `/index.json` fails. Its
- *   version is opaque (it changes with every save, so the preview reloads).
+ *   the draft holds); any other path fails. With `createCMS({ site })`, the
+ *   `<site>` must be that site: a draft renders with this site's settings and
+ *   secrets, so another site's draft never does. Its version is opaque (it
+ *   changes with every save, so the preview reloads).
  * - A draft read is one wave: the draft index, then every file it names
  *   (`<folder><file>`, the file being the name's `encodeURIComponent` plus
  *   `.json`, `index` written `%69ndex.json`), in parallel, plain GETs with no
@@ -46,6 +48,9 @@ const DRAFT_INDEX = "index.json";
 /** What a draft holds for one name: the whole block, or its deletion. */
 export type DraftState = { operation: "set"; data: JsonObject } | { operation: "delete" };
 
+/** Where Studio writes drafts. */
+export const DELIVERY_DRAFT_HOST = "delivery.decocms.com";
+
 /**
  * The domains a draft pointer's host may fall under, the defaults v7 shipped.
  * Deco operates every one of them, so the defaults add no SSRF surface. An
@@ -59,8 +64,12 @@ export const DEFAULT_DRAFT_HOSTS: readonly string[] = [
   "localhost",
   "127.0.0.1",
   ".localhost",
-  ".decocms.com", // Studio, its preview deployments and delivery.decocms.com
+  DELIVERY_DRAFT_HOST,
 ];
+
+/** `/sites/<site>/drafts/<slug>/index.json`, capturing `<site>`. */
+const DRAFT_INDEX_PATH =
+  /^\/sites\/([a-z0-9][a-z0-9-]{0,59})\/drafts\/[A-Za-z0-9_-]+\/index\.json$/;
 
 /**
  * `createCMS`'s `preview.draftHosts`, trimmed and lowercased, or the defaults
@@ -121,18 +130,26 @@ export function draftFileName(name: string): string {
 /**
  * The draft folder's URL for a pointer (ending in `/`), from the origin its
  * host is admitted under. `null` when no draft host admits the host; throws
- * when the path isn't a draft folder's index.
+ * when the path isn't a draft folder's index, or is another site's when
+ * `site` is given.
  */
 export function draftFolderUrl(
   pointer: DraftPointer,
   domains: readonly string[] = DEFAULT_DRAFT_HOSTS,
+  site?: string,
 ): string | null {
   const origin = previewApiOrigin(pointer.host, domains);
   if (origin === null) return null;
   const q = pointer.path.indexOf("?");
   const path = q === -1 ? pointer.path : pointer.path.slice(0, q);
-  if (!path.endsWith(`/${DRAFT_INDEX}`)) {
-    throw new Error("draft pointer: not a draft folder (the path must end in /index.json)");
+  const match = DRAFT_INDEX_PATH.exec(path);
+  if (match === null) {
+    throw new Error(
+      "draft pointer: not a draft folder (the path must be /sites/<site>/drafts/<slug>/index.json)",
+    );
+  }
+  if (site !== undefined && match[1] !== site) {
+    throw new Error(`draft pointer: the draft is for site "${match[1]}", not "${site}"`);
   }
   return `${origin}${path.slice(0, -DRAFT_INDEX.length)}`;
 }
@@ -145,9 +162,9 @@ export function draftFolderUrl(
  */
 export async function fetchDraft(
   pointer: DraftPointer,
-  options: { domains?: readonly string[] } = {},
+  options: { domains?: readonly string[]; site?: string } = {},
 ): Promise<Map<string, DraftState>> {
-  const folder = draftFolderUrl(pointer, options.domains);
+  const folder = draftFolderUrl(pointer, options.domains, options.site);
   if (folder === null) {
     throw new Error(
       `draft pointer names "${pointer.host}", which isn't under a draft host ` +
