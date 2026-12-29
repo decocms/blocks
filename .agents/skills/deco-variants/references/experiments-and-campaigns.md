@@ -126,7 +126,7 @@ v7's cron matcher has no v8 counterpart. Write each occurrence as its own window
 
 v8 decides who sees what. It does not record conversions. Send the arm with every event:
 
-- With `startAnalytics({ experiments })` from `@decocms/blocks/analytics/client`, pass the map that decided the page (on TanStack, `requestAssignments(request)?.experiments` from `@decocms/tanstack/server`; never on a preview). Every event then carries each test as `on` or `off` in `exp`. A child test is sent only while its parent is on, so `plp-optimizer` compares control with both variants, and `plp-optimizer/b` compares B with A with no filter to remember.
+- With `createAnalytics({ publicKey, experiments })` (or `startAnalytics({ experiments })`) from `@decocms/blocks/analytics/client`, pass the map that decided the page (on TanStack, `requestAssignments(request)?.experiments` from `@decocms/tanstack/server`; never on a preview). Every event then carries each test as `on` or `off` in `exp`. A child test is sent only while its parent is on, so `plp-optimizer` compares control with both variants, and `plp-optimizer/b` compares B with A with no filter to remember.
 - On any binding, the page's own client gives the same answer: `const [tests] = await client.resolve("experiments")` gives each test's name and `true` or `false`, never a percentage.
 - In the browser, the `deco_vid` cookie holds the visitor; `parseVisitor` and `assign` from `@decocms/blocks/experiments` give the same answer as the server for a given `experiments` block.
 

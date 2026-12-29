@@ -4,7 +4,7 @@
  *
  * - **Where** comes from code only: `createCMS({ telemetry: { endpoint,
  *   headers } })`, else the hosted Deco CMS collector when `createCMS` has a
- *   `token` (sent as a Bearer token), else nowhere. `false` sends nothing.
+ *   `privateKey` (sent as a Bearer token), else nowhere. `false` sends nothing.
  *   Nothing is read from the environment.
  * - **How much** comes from content: the `telemetry` section of the CMS
  *   settings (`cms.settings()`, the release's `CMS` block); a rate it doesn't
@@ -20,10 +20,11 @@
 import { hasBackgroundHook, later, runInBackground } from "./background.ts";
 import { rate, type SampleRates, TELEMETRY_DEFAULTS } from "./builtins/data.ts";
 import { isResolutionError } from "./errors.ts";
+import { isBrowserKey } from "./siteKey.ts";
 import { scrubText } from "./telemetryText.ts";
 import type { CMSError, Telemetry, TelemetryConfig } from "./types.ts";
 
-/** The hosted Deco CMS collector, for `createCMS({ token })`. */
+/** The hosted Deco CMS collector, for `createCMS({ privateKey })`. */
 const HOSTED_TELEMETRY_ENDPOINT = "https://otel.decocms.com";
 
 const SINK = Symbol.for("decocms.blocks.telemetry");
@@ -139,7 +140,8 @@ export function resolveDestination(
   if (typeof config?.endpoint === "string" && config.endpoint) {
     return { endpoint: config.endpoint, headers: { ...config.headers }, site, resource, defaults };
   }
-  if (!token) return null;
+  // A browser key is no credential: the collector refuses it, so it is never sent as one.
+  if (!token || isBrowserKey(token)) return null;
   return {
     endpoint: HOSTED_TELEMETRY_ENDPOINT,
     headers: { authorization: `Bearer ${token}` },
@@ -155,7 +157,7 @@ export const SITE_TOKEN = Symbol.for("decocms.blocks.siteToken");
 /**
  * For the bindings: the deploy platform's site token (on Workers, the
  * `DECO_SITE_TOKEN` secret the binding reads from its env) turns on hosted
- * telemetry, as `createCMS({ site, token })` would, only when the site's code
+ * telemetry, as `createCMS({ site, privateKey })` would, only when the site's code
  * set no destination, didn't pass `telemetry: false` and gave a `site`. Reads
  * no environment; anything but a `createCMS` handle is ignored.
  */

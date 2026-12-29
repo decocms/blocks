@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCMS, instanceOf, resetForTests } from "./cms";
+import { currentTelemetry } from "./telemetry";
 import { docsBlocks, docsSnapshot, fakeStudio } from "./testFixtures";
 import type { Loader, Snapshot } from "./types";
 
@@ -746,5 +747,62 @@ describe("site and token", () => {
     expect(() => createCMS({ blocks: {}, site: "acme" })).not.toThrow();
     resetForTests();
     expect(() => createCMS({ blocks: {}, content: docsSnapshot() })).not.toThrow();
+  });
+});
+
+describe("privateKey", () => {
+  const jwt = (claims: unknown) =>
+    ["{}", JSON.stringify(claims), "signature"]
+      .map((part) => Buffer.from(part).toString("base64url"))
+      .join(".");
+  const PRIVATE = jwt({ site: "acme", kid: "k1", iat: 1 });
+  const PUBLIC = jwt({ use: "analytics", site_id: "s1", site_slug: "acme", kid: "k1", iat: 1 });
+  const messageOf = (config: Record<string, unknown>): string => {
+    try {
+      createCMS({ blocks: {}, site: "acme", ...config });
+    } catch (error) {
+      expect(error).toBeInstanceOf(TypeError);
+      return (error as Error).message;
+    }
+    throw new Error("createCMS accepted it");
+  };
+
+  it("is token's new name: either, or both with one value, make the same CMS with no warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = instanceOf(createCMS({ blocks: {}, site: "acme", privateKey: PRIVATE }));
+    expect(instanceOf(createCMS({ blocks: {}, site: "acme", token: PRIVATE }))).toBe(first);
+    createCMS({ blocks: {}, site: "acme", privateKey: PRIVATE, token: PRIVATE });
+    createCMS({ blocks: {}, site: "acme", privateKey: "", token: PRIVATE });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("refuses two different keys, without printing them", () => {
+    const message = messageOf({ privateKey: PRIVATE, token: "TOKEN-TWO" });
+    expect(message).toContain("privateKey and token are two names for the same key");
+    expect(message).not.toContain("TOKEN-TWO");
+    expect(message).not.toContain(PRIVATE);
+  });
+
+  it.each([
+    [{ privateKey: PUBLIC }, "privateKey"],
+    [{ token: PUBLIC }, "token"],
+    [{ privateKey: "dq_SiteKey000000000000000" }, "privateKey"],
+    [{ token: "dq_SiteKey000000000000000" }, "token"],
+  ])("a public key in its place is an error in the log, not a site that fails to load", (config, name) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const cms = createCMS({ blocks: {}, site: "acme", ...config });
+    expect(typeof cms.client).toBe("function");
+    expect(currentTelemetry()).toBeUndefined();
+    expect(error).toHaveBeenCalledTimes(1);
+    const message = String(error.mock.calls[0]);
+    expect(message).toContain(`createCMS: ${name} got the site's public key`);
+    expect(message).toContain("createAnalytics({ publicKey })");
+    for (const key of Object.values(config)) expect(message).not.toContain(key);
+  });
+
+  it("needs site, by its own name", () => {
+    expect(() => createCMS({ blocks: {}, content: docsSnapshot(), privateKey: PRIVATE })).toThrow(
+      new TypeError("createCMS: privateKey needs site: pass both, or site alone"),
+    );
   });
 });

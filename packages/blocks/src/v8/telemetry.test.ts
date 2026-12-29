@@ -141,6 +141,18 @@ describe("where telemetry goes", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "privateKey",
+    "token",
+  ])("%s goes to the hosted collector as the Bearer", async (name) => {
+    const { sent } = collector();
+    createCMS({ blocks: docsBlocks(), site: "acme", [name]: "tok" });
+    await upstream("https://search.example/q");
+    await runBackground();
+    expect(sent[0]?.url).toBe(`${HOSTED_TELEMETRY_ENDPOINT}/v1/metrics`);
+    expect(sent[0]?.headers.authorization).toBe("Bearer tok");
+  });
+
   it("a top-level token turns it on to the hosted collector; telemetry: false opts out", async () => {
     createCMS({ blocks: docsBlocks(), site: "acme", token: "tok" });
     expect(currentTelemetry()).toBeDefined();
@@ -247,6 +259,26 @@ describe("metrics", () => {
       "service.name": "acme",
       "deco.site": "acme",
     });
+  });
+
+  it("a public key is never the Bearer, from code or from the platform, and content still loads", async () => {
+    const { sent } = collector();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const claims = { use: "analytics", site_id: "s1", site_slug: "acme", kid: "k1", iat: 1 };
+    const key = `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.c2ln`;
+    const cms = createCMS({ blocks: docsBlocks(), site: "acme", privateKey: key });
+    for (let request = 0; request < 3; request++) applySiteToken(cms, key);
+    expect(currentTelemetry()).toBeUndefined();
+    await upstream("https://search.example/q");
+    await runBackground();
+    expect(sent).toEqual([]);
+    // Once for the option, once for the platform's token however many requests bring it.
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(String(error.mock.calls)).not.toContain(key);
+    // The platform's right key still turns it on.
+    applySiteToken(cms, "tok");
+    expect(currentTelemetry()).toBeDefined();
+    error.mockRestore();
   });
 
   it("applySiteToken: the platform's token, only when code set no destination and the CMS has a site", async () => {

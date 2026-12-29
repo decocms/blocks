@@ -5,11 +5,16 @@
  * the transport and the automatic collection have one implementation for both.
  *
  * Importing this module does nothing: no DOM access, safe on the server.
- * `startAnalytics()` does the work in the browser and never rejects, so a
- * failure is "analytics stopped", never "the page broke".
+ * `createAnalytics()` (or `startAnalytics()`, its older name) does the work in the
+ * browser and never throws or rejects, so a failure is "analytics stopped", never
+ * "the page broke".
  */
 
 import { parentTest } from "../nested.ts";
+import { siteKeyKind } from "../siteKey.ts";
+
+/** Where a signed public key's events go. A `dq_` key keeps the default: the page's own host. */
+const HOSTED_ENDPOINT = "https://analytics.decocms.com/_dq/e";
 
 /** The optional modules, by the names the collector's site config uses. */
 export type AnalyticsModule =
@@ -28,9 +33,13 @@ export interface AnalyticsClientOptions {
   /**
    * Where events go. Default `/_dq/e` on the page's own host, which is what makes the
    * collector resolve the site from the `Host` header, the only resolution billing trusts.
+   * With a signed public key, default `https://analytics.decocms.com/_dq/e`.
    */
   endpoint?: string;
-  /** The site's declared key, for a host the collector can't resolve. Its events are `tag`-grade. */
+  /**
+   * The site's declared key, a signed public key or a `dq_` one, for a host the collector can't
+   * resolve. Its events are `tag`-grade. A private key is refused: nothing starts.
+   */
   key?: string;
   /** Share of sheddable events to keep, 0 to 1. Core events (`$…`) are always kept. */
   sampling?: number;
@@ -90,6 +99,11 @@ const MODULES: Record<AnalyticsModule, () => Promise<unknown>> = {
   vitals: () => import("./runtime/modules/vitals.ts"),
 };
 
+/** Says why analytics didn't start. Never the key itself: it may be a secret. */
+function refuse(why: string): void {
+  console.warn(`[decocms/blocks] analytics did not start, and sent nothing: ${why}.`);
+}
+
 /**
  * Starts collection in the browser: the page view now and on every client-side
  * navigation, plus whatever the modules collect. Call it once, after the page is
@@ -100,11 +114,21 @@ const MODULES: Record<AnalyticsModule, () => Promise<unknown>> = {
  *
  * If the external tag already booted on this page, it is left alone and its API
  * is returned: one client per page, whichever came first.
+ *
+ * `createAnalytics({ publicKey })` is its newer name, for a site with a key.
  */
 export async function startAnalytics(
   options: AnalyticsClientOptions = {},
 ): Promise<Record<string, unknown> | null> {
   if (typeof window === "undefined") return null;
+  const kind = siteKeyKind(options.key);
+  if (kind === "private") {
+    refuse(
+      "the key is not the site's public key. The private key is a server secret: remove it from " +
+        "the browser code and pass it to createCMS({ privateKey }) on the server",
+    );
+    return null;
+  }
   const w = window as unknown as Record<string, any>;
   try {
     const arms = armsOf(options.experiments);
@@ -134,6 +158,8 @@ export async function startAnalytics(
         ...(options.errorHosts?.length ? { er: options.errorHosts } : {}),
       },
       page,
+      // A signed key and its collector go together: a field left on the page can't split them.
+      kind === "public" ? { k: options.key, e: options.endpoint ?? HOSTED_ENDPOINT } : {},
       // The page's own map (another script's tests) is kept; on a name both carry, the arm the
       // page rendered wins. Set before core boots, so the first page view carries it.
       Object.keys(arms).length ? { x: { ...(page.x as object), ...arms } } : {},
@@ -153,4 +179,58 @@ export async function startAnalytics(
   } catch {
     return null;
   }
+}
+
+export interface CreateAnalyticsOptions extends Omit<AnalyticsClientOptions, "key"> {
+  /**
+   * The site's public key, which may appear in the page. An older `dq_` key works too, and keeps
+   * sending where it does today. Never the private key: that one is refused.
+   */
+  publicKey: string;
+}
+
+export interface AnalyticsHandle {
+  /** Sends your own event. Called before the client loads, it waits for it. Does nothing on the server. */
+  track(name: string, props?: Record<string, string | number | boolean>): void;
+  /** What `startAnalytics` resolves to: the whole API with the modules' helpers, or null. */
+  ready: Promise<Record<string, unknown> | null>;
+}
+
+/**
+ * Turns the site's analytics on, in the browser, and returns at once. Nothing calls it for you.
+ * Call it once, at module scope in a file the browser loads (your root route or a client
+ * component imports it): on the server it does nothing.
+ *
+ * ```ts
+ * export const analytics = createAnalytics({ publicKey });
+ * analytics.track("banner_click", { banner: "natal" });
+ * ```
+ */
+export function createAnalytics(options: CreateAnalyticsOptions): AnalyticsHandle {
+  const ready = startWithKey(options);
+  type Track = AnalyticsHandle["track"];
+  // Until the client loads, `track` keeps the calls; then it is the client's own, or nothing.
+  const early: Parameters<Track>[] = [];
+  let send: Track = (...call) => void early.push(call);
+  if (typeof window === "undefined") send = () => {};
+  void ready.then((api) => {
+    send = (api?.track as Track | undefined) ?? (() => {});
+    for (const call of early.splice(0)) send(...call);
+  });
+  return { track: (name, props) => send(name, props), ready };
+}
+
+async function startWithKey(
+  options: CreateAnalyticsOptions,
+): Promise<Record<string, unknown> | null> {
+  if (typeof window === "undefined") return null;
+  const { publicKey, ...rest } = options ?? {};
+  // Without a key the events would go to the page's own host, which may not be a collector.
+  if (siteKeyKind(publicKey) === "other") {
+    refuse(
+      "createAnalytics needs publicKey, the site's public key, and got none or something else",
+    );
+    return null;
+  }
+  return startAnalytics({ ...rest, key: publicKey });
 }
