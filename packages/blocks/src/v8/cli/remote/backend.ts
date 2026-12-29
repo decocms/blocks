@@ -14,6 +14,8 @@ import { exitCodeForStatus, type Fetch, networkError } from "./http.ts";
 export interface Backend {
   /** The deco Editor's CMS tools for the site, `<editor>/api/cli/v1/<org>/<site>/tools` (`POST <root>/<tool>`). */
   root: string;
+  /** The site's data (`deco telemetry`), `<editor>/api/cli/v1/<org>/<site>/data` (`GET <data>/<path>`). */
+  data: string;
   service: "deco Editor";
   tools: true;
 }
@@ -78,8 +80,10 @@ async function findOrg(ctx: Ctx): Promise<string> {
 
 export async function resolveBackend(ctx: Ctx): Promise<Backend> {
   const org = orgSlug(ctx.env) ?? (await findOrg(ctx));
+  const api = `${editorUrl(ctx.env)}/api/cli/v1/${encodeURIComponent(org)}/${encodeURIComponent(ctx.site)}`;
   return {
-    root: `${editorUrl(ctx.env)}/api/cli/v1/${encodeURIComponent(org)}/${encodeURIComponent(ctx.site)}/tools`,
+    root: `${api}/tools`,
+    data: `${api}/data`,
     service: "deco Editor",
     tools: true,
   };

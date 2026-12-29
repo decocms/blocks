@@ -15,6 +15,7 @@ The same commands are importable from `@decocms/blocks/cli` (`runCli`, `schema`,
 | `deco publish` | `--draft=<name>` (required), `--message=<text>` | Makes a draft live |
 | `deco drafts` | `list` \| `new <name> [--preview=<url>]` \| `discard <name>` \| `url <name>` \| `preview <name> <url \| --reset>` | Manage drafts; `--preview`/`preview` are rarely needed: only to see a pull request's schema change in a draft on that PR's deploy preview; otherwise pass no URL (`--reset` goes back to the site's address) |
 | `deco releases` | `--cursor=<cursor>` | Published revisions, newest first, 50 a page |
+| `deco telemetry` | `[requests \| errors \| logs \| visitors \| vitals \| events]`, `--range=<range>`; `errors`: `--browser`; `logs`: `--level=error,warn`, `--search=<text>`, `--cursor=<cursor>` | The site's data, read only. See [telemetry.md](./telemetry.md) |
 | `deco check` | `--draft=<name>` \| `--revision=<id>` | Content against `.deco/schema.gen.json` |
 | `deco content` | `--watch` | `.deco/blocks` into `.deco/blocks.gen.ts`, for content without a site |
 | `deco schema` | `--watch` \| `--check` | `.deco/index.ts` into `.deco/schema.gen.json` |
@@ -81,7 +82,7 @@ Success: `{ "ok": true, …result }`. Failure:
 ```
 
 `error.code` values worth matching: `usage`, `not_logged_in`, `unauthorized`, `network`,
-`unavailable`, `conflict`, `unpushed_changes`, `not_pulled`, `too_large`, `invalid_local_block`,
+`unavailable`, `telemetry_unsupported`, `invalid_token`, `conflict`, `unpushed_changes`, `not_pulled`, `too_large`, `invalid_local_block`,
 `invalid_config`, `revision_not_found`, `block_not_found`, `no_schema`, `invalid_schema`,
 `check_failed`, `bad_answer`, `http_<status>`, and Studio's own codes (such as `production_moved`).
 
@@ -95,6 +96,7 @@ Per command, the result carries:
 | `publish` | `draft`, `result` (`published` or `up-to-date`), `revision`, `previous` (when published), `draftEmptied`, `changes` |
 | `drafts` | `list`: `drafts`. `new`: `draft`. `discard`: `draft`, `discarded`. `url`: `draft`, `previewUrl`, `pointer`. `preview`: `draft`, `previewServerUrl`, `previewUrl` |
 | `releases` | `live`, `revisions: [{ id, status, meta }]` (`status`: `current`, `listed`, `unreadable`), `nextCursor` |
+| `telemetry` | `site`, `view`, `range`, `answers` (the deco Editor's answers, by name) |
 | `check` | `blocks`, `errors`, `warnings`, `problems` |
 | `schema push` | `etag`, `blocksMajor` (and `draft` with `--draft`) |
 | `skills install` | `dir` (absolute), `version`, `skills` (names, sorted) |

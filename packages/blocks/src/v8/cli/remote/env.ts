@@ -2,7 +2,7 @@
  * Where the remote commands go and who they go as (spec: cli › The deco CLI):
  * the deco Editor at `DECO_EDITOR_URL` (default `https://editor.decocms.com`;
  * the org from `DECO_ORG`, else looked up there, see `backend.ts`) for every
- * content call, `schema push` included, and the public CDN for reads. The
+ * content call, `schema push` included, and for `deco telemetry`, and the public CDN for reads. The
  * bearer token is `DECO_TOKEN` (a Studio API key) or else Studio's CLI session
  * (`npx decocms auth token --target=<DECO_STUDIO_URL>`): the blocks CLI has no
  * login of its own, and the login stays Studio's, because the editor takes
@@ -102,7 +102,7 @@ function quoteWindowsArg(arg: string): string {
  */
 export async function resolveToken(env: Env, run: CommandRunner = runCommand): Promise<string> {
   const fromEnv = env.DECO_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return checkToken(fromEnv, "DECO_TOKEN");
   const target = studioUrl(env);
   let out: string;
   try {
@@ -112,7 +112,19 @@ export async function resolveToken(env: Env, run: CommandRunner = runCommand): P
   }
   const token = out.trim();
   if (!token) throw notLoggedIn(env);
-  return token;
+  return checkToken(token, "npx decocms auth token");
+}
+
+/** A token that can't be a header is refused here: `fetch` would quote it, whole, in its error. */
+function checkToken(token: string, from: string): string {
+  if (/^[\x21-\x7e]+$/.test(token)) return token;
+  throw new CliError(
+    `the token from ${from} isn't valid: it has spaces, line breaks or other characters`,
+    {
+      exitCode: EXIT.auth,
+      code: "invalid_token",
+    },
+  );
 }
 
 function notLoggedIn(env: Env): CliError {

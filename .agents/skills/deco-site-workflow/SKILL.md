@@ -30,6 +30,7 @@ This skill covers the 8.10+ CLI (content on the CDN). `deco serve` was removed i
 | [`references/check.md`](./references/check.md) | `deco check` prints errors or warnings, or you want it as a gate |
 | [`references/content-layout.md`](./references/content-layout.md) | What each file in `.deco/` is, block names and file names, `__resolveType`, references, the built-in blocks, what goes in git |
 | [`references/delivery.md`](./references/delivery.md) | A publish doesn't show on the site; a site fails with `LOADER_FAILED`; how the CDN, polling and draft previews work |
+| [`references/telemetry.md`](./references/telemetry.md) | You need a site's numbers from the terminal: requests, errors, logs, visitors, Web Vitals, events (`deco telemetry`), or they are "not connected" |
 | [`references/deploy.md`](./references/deploy.md) | Setting up CI and the deploy: order of schema push, check and publish; where `DECO_SITE`, `DECO_TOKEN` and other secrets live |
 | [`references/cli-reference.md`](./references/cli-reference.md) | The exact flags, env vars, exit codes, `--json` output and common error lines of every command |
 

@@ -25,6 +25,7 @@ import {
 import type { CommandRunner, Env } from "./remote/env.ts";
 import type { Fetch } from "./remote/http.ts";
 import { checkDraftName, findSite, requireDraftName } from "./remote/local.ts";
+import { telemetry } from "./remote/telemetry.ts";
 import { CliError, decoPaths, EXIT, findDecoRoot, packageVersion, usageError } from "./root.ts";
 import { reportSchema, schema, writeSchema } from "./schema/index.ts";
 import { installSkills } from "./skills.ts";
@@ -63,6 +64,20 @@ const COMMANDS: Record<string, CommandSpec> = {
     positionals: 3,
   },
   releases: { usage: "deco releases [--cursor=<cursor>]", flags: { cursor: "string" } },
+  telemetry: {
+    usage:
+      "deco telemetry [requests | visitors | vitals | events] [--range=1h | 24h | 7d | 30d]\n" +
+      "  deco telemetry errors [--browser] [--range=<range>]\n" +
+      "  deco telemetry logs [--level=error,warn] [--search=<text>] [--cursor=<cursor>] [--range=<range>]",
+    flags: {
+      range: "string",
+      browser: "boolean",
+      level: "string",
+      search: "string",
+      cursor: "string",
+    },
+    positionals: 1,
+  },
   check: {
     usage: "deco check    [--draft=<name> | --revision=<id>]",
     flags: { ...DRAFT, revision: "string" },
@@ -101,6 +116,10 @@ Commands:
             draft. Do not pass a URL otherwise: drafts preview on the site's address
             (--reset goes back to it)
   releases  list the published revisions, newest first, 50 a page
+  telemetry show the site's data, read only: requests, errors and logs from its server;
+            visitors, Web Vitals and events from its browsers (no view: an overview;
+            --range, default 24h: requests, errors and logs take 1h, 24h, 7d; visitors and
+            events 24h, 7d, 30d; vitals all four; the overview 24h, 7d)
   check     check that the content fits the schema (production; or a draft, or a revision;
             with no DECO_SITE set anywhere, the saved blocks in .deco/blocks)
   content   turn .deco/blocks into the content module, .deco/blocks.gen.ts (content without
@@ -122,7 +141,7 @@ Every command takes --json (one JSON object on stdout) and --color or --no-color
 Site: DECO_SITE, from the environment, else .env, .dev.vars, then vars.DECO_SITE in
 wrangler.jsonc, wrangler.json or wrangler.toml (in the folder that contains .deco/).
 Content API: the deco Editor, DECO_EDITOR_URL (default https://editor.decocms.com), for
-drafts, push, publish, releases and schema push; DECO_ORG names the site's org (else the
+drafts, push, publish, releases, telemetry and schema push; DECO_ORG names the site's org (else the
 editor looks it up). Token: DECO_TOKEN (a Studio API key), else npx decocms auth token
 (the Studio login; DECO_STUDIO_URL, default https://studio.decocms.com, is its --target
 only). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
@@ -186,6 +205,8 @@ export interface RunOptions {
   runCommand?: CommandRunner;
   /** Where `--json` writes its object; defaults to stdout. */
   stdout?: (text: string) => void;
+  /** The terminal's width, for tables; defaults to stdout's when it is a terminal (else nothing is cut). */
+  columns?: number;
   /** The skills `deco skills install` copies; defaults to the package's `skills/` (tests replace it). */
   skillsDir?: string;
 }
@@ -248,6 +269,16 @@ function checkPreviewUrl(value: string): string {
   return url.origin;
 }
 
+/**
+ * `--json`'s text. `JSON.stringify` escapes only U+0000 to U+001F; the other control characters and the direction
+ * overrides (a site's visitors can send them) are escaped too, so they never act on a terminal. The data is the same.
+ */
+const jsonText = (value: unknown) =>
+  JSON.stringify(value).replace(
+    /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
 /** Run one `deco` invocation; returns the exit code. */
 export async function runCli(argv: string[], options: RunOptions = {}): Promise<number> {
   let reporter = options.reporter ?? consoleReporter;
@@ -278,7 +309,7 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
     reporter.error(error.message);
     if (json) {
       stdout(
-        JSON.stringify({
+        jsonText({
           ok: false,
           exitCode: error.exitCode,
           error: { code: error.code, message: error.message },
@@ -290,7 +321,7 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   }
   if (json) {
     stdout(
-      JSON.stringify(
+      jsonText(
         outcome.exitCode === EXIT.ok
           ? { ok: true, ...outcome.result }
           : { ok: false, exitCode: outcome.exitCode, ...outcome.result },
@@ -389,6 +420,18 @@ async function runCommand(
     }
     case "releases":
       return releases(remote(), { cursor: stringFlag(flags, "cursor") ?? undefined });
+    case "telemetry":
+      return telemetry(remote(), {
+        view: positionals[0] ?? null,
+        range: stringFlag(flags, "range"),
+        browser: flags.browser === true,
+        level: stringFlag(flags, "level"),
+        search: stringFlag(flags, "search"),
+        cursor: stringFlag(flags, "cursor"),
+        columns:
+          options.columns ??
+          (process.stdout.isTTY && !flags.json ? process.stdout.columns : undefined),
+      });
     case "check": {
       const draft = stringFlag(flags, "draft");
       const revision = stringFlag(flags, "revision");
