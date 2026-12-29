@@ -147,6 +147,19 @@ editor looks it up). Token: DECO_TOKEN (a Studio API key), else npx decocms auth
 only). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
 5 busy (run again), 64 usage.`;
 
+/** What `deco <command> --help` prints: the command's part of `USAGE`, its usage and the flags every command takes. */
+export function commandHelp(command: string): string {
+  // In `USAGE`, a command's text starts after its name and goes on in the lines that are indented under it.
+  const about = new RegExp(`^  ${command} +(.*(?:\\n {12}.*)*)`, "m").exec(USAGE)![1]!;
+  return `Usage:
+  ${COMMANDS[command]!.usage}
+
+  ${about.replace(/\n {12}/g, "\n  ")}
+
+Every command takes --root=<folder>, --json and --color or --no-color.
+All commands, the environment and the exit codes: deco --help`;
+}
+
 export type ParsedFlags = Record<string, string | boolean | string[]>;
 
 export function parseFlags(command: string, args: string[]): ParsedFlags {
@@ -294,6 +307,13 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   try {
     if (!Object.hasOwn(COMMANDS, command))
       throw usageError(`unknown command "${command}"\n\n${USAGE}`);
+    // Before the flags are read: help never runs the command, whatever else is on the line.
+    if (rest.includes("--help") || rest.includes("-h")) {
+      const help = commandHelp(command);
+      reporter.info(help);
+      if (json) stdout(jsonText({ ok: true, help }));
+      return EXIT.ok;
+    }
     const flags = parseFlags(command, rest);
     const color =
       typeof flags.color === "boolean"

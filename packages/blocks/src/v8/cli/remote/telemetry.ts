@@ -12,7 +12,7 @@ import { CliError, packageVersion, usageError } from "../root.ts";
 import { type Column, cleanText, renderTable, wrap } from "../table.ts";
 import { resolveBackend } from "./backend.ts";
 import type { Outcome, RemoteContext } from "./commands.ts";
-import { editorUrl, resolveToken } from "./env.ts";
+import { editorUrl, loginCommand, resolveToken } from "./env.ts";
 import { answerError, networkError } from "./http.ts";
 import { resolveSite } from "./local.ts";
 
@@ -42,6 +42,8 @@ export interface TelemetryOptions {
 interface Answer {
   available?: boolean;
   reason?: string;
+  /** Why it is `not_connected`; an older editor does not say. */
+  detail?: string;
   window?: { startMs?: number; endMs?: number; since?: string; until?: string };
   data?: any;
   [key: string]: unknown;
@@ -136,13 +138,46 @@ class Printer {
   /** Says why `answer` has nothing to show, and what to do. True when it said it. */
   missing(what: "Server" | "Browser", answer: Answer): boolean {
     if (answer.available !== false && !(answer.reason && !answer.data)) return false;
-    this.note(`${this.c.yellow("!")} ${missingText(what, answer.reason, this)}`);
+    this.note(`${this.c.yellow("!")} ${missingText(what, answer, this)}`);
     return true;
   }
 }
 
+/** What to do for each `detail` of `not_connected`; null for none, or one this CLI does not know. */
+function notConnectedText(
+  what: "Server" | "Browser",
+  detail: string | undefined,
+  out: Printer,
+): string | null {
+  const { site } = out;
+  const { env } = out.ctx;
+  const hasToken = Boolean(env.DECO_TOKEN?.trim());
+  switch (detail) {
+    case "unproven":
+    case "in_doubt":
+      return (
+        `${what} data is not connected: deco can't confirm which analytics data belongs to ${site}. There is nothing to change in the site. ` +
+        `What to do: ask deco support to confirm that ${site} belongs to your organization.`
+      );
+    case "no_permission":
+      return (
+        `${what} data is not connected: ${hasToken ? "DECO_TOKEN" : "your deco Studio login"} has no permission to read the analytics of ${site}, or of the other site whose analytics it reads, if any. ` +
+        `What to do: ${hasToken ? `use an API key with the analytics permissions, or your Studio login instead of DECO_TOKEN (${loginCommand(env)})` : "ask an owner or admin of the organization for access"}.`
+      );
+    case "app_token":
+      return (
+        `${what} data is not connected: DECO_TOKEN is an app token of the deco Editor, which can't read this data. ` +
+        `What to do: use your Studio login instead of DECO_TOKEN (${loginCommand(env)}), or an API key with the analytics permissions.`
+      );
+    case "unknown_app":
+      return `${what} data is not available: this deco Studio has no analytics app. There is nothing to change in the site, and trying again does not help.`;
+    default:
+      return null;
+  }
+}
+
 /** What each reason of the editor means to a person, and what to do about it. */
-function missingText(what: "Server" | "Browser", reason: string | undefined, out: Printer): string {
+function missingText(what: "Server" | "Browser", { reason, detail }: Answer, out: Printer): string {
   const { site } = out;
   const keys = `an owner or admin of the organization opens ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data, and creates the site's keys (if deco Studio refuses, ask deco support).`;
   switch (reason) {
@@ -150,11 +185,12 @@ function missingText(what: "Server" | "Browser", reason: string | undefined, out
       return `${what} data is not available: this deco Editor is not set up to read it yet. There is nothing to change in the site.`;
     case "not_connected":
       return (
+        notConnectedText(what, detail, out) ??
         `${what} data is not connected: deco Studio did not confirm which analytics data belongs to ${site}. ` +
-        `What to do: ${out.ctx.env.DECO_TOKEN?.trim() ? "try with your Studio login instead of DECO_TOKEN. Then " : ""}` +
-        `open ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data. If the site has no keys, an owner or admin can try to create them, ` +
-        "but deco Studio refuses that too while it can't confirm the data's owner. " +
-        `If it refuses, or the site has keys already, ask deco support to confirm that ${site} belongs to your organization.`
+          `What to do: ${out.ctx.env.DECO_TOKEN?.trim() ? "try with your Studio login instead of DECO_TOKEN. Then " : ""}` +
+          `open ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data. If the site has no keys, an owner or admin can try to create them, ` +
+          "but deco Studio refuses that too while it can't confirm the data's owner. " +
+          `If it refuses, or the site has keys already, ask deco support to confirm that ${site} belongs to your organization.`
       );
     case "not_available":
       return `${what} data is not available now. Try again in a few minutes; if it continues, tell deco support.`;

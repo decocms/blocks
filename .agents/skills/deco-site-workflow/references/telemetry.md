@@ -38,12 +38,21 @@ Missing data is not a failure (exit 0): check `available` and `reason` before yo
 
 | `reason` | Means | Do |
 |---|---|---|
-| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Look at the editor's Settings, Site data. With no keys, an owner or admin can try to create them, but Studio refuses that too while it can't confirm the owner. If it refuses, or the keys exist, ask deco support to confirm that the site belongs to the organization. With `DECO_TOKEN`, try the Studio login first |
+| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Look at the editor's Settings, Site data. With no keys, an owner or admin can try to create them, but Studio refuses that too while it can't confirm the owner. If it refuses, or the keys exist, ask deco support to confirm that the site belongs to the organization. With `DECO_TOKEN`, try the Studio login first. If the answer has a `detail`, use the table below |
 | `not_configured` | This deco Editor can't read browser data yet | Nothing in the site |
 | `not_available` | It can't be read now | Try again; then deco support |
 | `no_telemetry` | The server sent no measurements in 7 days | Create the keys, and `createCMS({ site, privateKey })` |
 | `server_metric_missing` | The server sends data, but not its requests | Update `@decocms/blocks`; use `createDecoWorker`, or `register()` of `@decocms/nextjs/instrumentation` |
 | `no_requests` | Nothing in this time | A longer `--range` |
+
+`not_connected` can have a `detail` (an older editor does not send it):
+
+| `detail` | Means | Do |
+|---|---|---|
+| `unproven`, `in_doubt` | deco can't confirm which analytics data is the site's | Ask deco support to confirm that the site belongs to the organization |
+| `no_permission` | The login or `DECO_TOKEN` has no analytics permissions on the site, or on the other site whose analytics it reads, if any | With `DECO_TOKEN`: an API key with the analytics permissions, or the Studio login. With the login: ask an owner or admin of the organization for access |
+| `app_token` | `DECO_TOKEN` is an app token of the deco Editor, which can't read this data | Use the Studio login instead, or an API key with the analytics permissions |
+| `unknown_app` | This deco Studio has no analytics app | Nothing: trying again does not help |
 
 A failed read is a failure, with the CLI's usual exit codes (3 auth, 4 network or a 5xx, 5 busy).
 `telemetry_unsupported`: that deco Editor is older than this command.

@@ -22,6 +22,7 @@ The same commands are importable from `@decocms/blocks/cli` (`runCli`, `schema`,
 | `deco schema push` | `[--draft=<name>]` | Uploads `.deco/schema.gen.json` to the deco Editor; with `--draft`, only to that draft (a pull request's new sections) |
 | `deco skills install` | `--dir=<path>` | 8.11.0+. Copies the agent skills this `@decocms/blocks` ships into `.claude/skills/<skill>/` (or `--dir`, relative to the folder that contains `.deco/`). Replaces each shipped skill's folder whole, leaves other folders alone, no network. No `.deco/`: exit 1 |
 | `deco help`, `--help`, `-h` | | Usage (exit 0). No command at all prints usage and exits 64 |
+| `deco <command> --help`, `-h` | | That command's usage and flags (exit 0); runs nothing |
 
 Details: [content-sync.md](./content-sync.md) (pull, diff, push, drafts, publish, releases),
 [check.md](./check.md), [schema.md](./schema.md).
