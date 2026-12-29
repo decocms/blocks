@@ -240,6 +240,7 @@ declare const loader: Loader;
 createCMS({ blocks, content });
 createCMS({ blocks, content: loader, interval: 60_000, telemetry: false });
 createCMS({ blocks, interval: 60_000, telemetry: false, site: "s", token: "t" });
+createCMS({ blocks, site: "s", privateKey: "k" });
 // @ts-expect-error secrets live in the deploy platform: createCMS takes no key
 createCMS({ blocks, content, secrets: { key: "k" } });
 createCMS({ blocks, site: "s", token: "t", telemetry: { defaults: { errorSampleRate: 0.1, traceSampleRate: 0 } } });

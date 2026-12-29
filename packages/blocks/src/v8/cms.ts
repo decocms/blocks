@@ -30,6 +30,7 @@ import {
   type SavedSettings,
   type SettingsDefaults,
 } from "./settings.ts";
+import { isBrowserKey } from "./siteKey.ts";
 import {
   resolveDestination,
   SITE_TOKEN,
@@ -85,6 +86,7 @@ class CMSInstance {
   readonly #interval: number;
   readonly #warned = new Set<string>();
   #telemetry: TelemetryPipeline | undefined;
+  #browserKeyReported = false;
   readonly #caps: SettingsDefaults;
   /** Settings of a `CMS` block with nothing to run, per release index. */
   #staticSettings = new WeakMap<IndexedContent, SavedSettings>();
@@ -109,7 +111,7 @@ class CMSInstance {
     this.fingerprint = fingerprintOf(config, interval);
     this.#codeHosts = parseCodeHosts(config.preview);
     this.#caps = { telemetry: telemetryDefaults(config.telemetry) };
-    const destination = resolveDestination(config.telemetry, config.site, config.token);
+    const destination = resolveDestination(config.telemetry, config.site, privateKeyOf(config));
     if (destination !== null) {
       this.#telemetry = new TelemetryPipeline(destination);
       setCurrentTelemetry(this.#telemetry);
@@ -118,13 +120,20 @@ class CMSInstance {
 
   /**
    * The platform's site token, for when the site's code set no destination:
-   * hosted telemetry, as `createCMS({ site, token })` would have. Nothing when
+   * hosted telemetry, as `createCMS({ site, privateKey })` would have. Nothing when
    * telemetry already has a destination, is `false`, or the CMS has no `site`.
    */
   applySiteToken(token: string | undefined): void {
     if (this.#telemetry !== undefined || !token || !this.config.site) return;
     const destination = resolveDestination(this.config.telemetry, this.config.site, token);
-    if (destination === null) return;
+    if (destination === null) {
+      // The bindings call this on every request: say it once.
+      if (this.config.telemetry !== false && isBrowserKey(token) && !this.#browserKeyReported) {
+        this.#browserKeyReported = true;
+        reportBrowserKey("the platform's site token (DECO_SITE_TOKEN on Workers)");
+      }
+      return;
+    }
     this.#telemetry = new TelemetryPipeline(destination);
     setCurrentTelemetry(this.#telemetry);
   }
@@ -556,12 +565,42 @@ function validate(config: CMSConfig): void {
       "createCMS: `content` must be a snapshot ({ revision, blocks }) or a loader with load(), or pass site",
     );
   }
-  // The token is the site's credential: it means nothing without the site it belongs to.
-  if (config.token && !config.site) {
-    throw new TypeError("createCMS: token needs site: pass both, or site alone");
-  }
+  validatePrivateKey(config);
   parseCodeHosts(config.preview);
   parseDraftHosts(config.preview);
+}
+
+/** The site's private key, under its name or the old one (`token`). Empty is not given. */
+function privateKeyOf(config: CMSConfig): string | undefined {
+  return config.privateKey || config.token;
+}
+
+/** The messages name the option, never the value: it may be a secret. */
+function validatePrivateKey(config: CMSConfig): void {
+  const { privateKey, token } = config;
+  if (privateKey && token && privateKey !== token) {
+    throw new TypeError(
+      "createCMS: privateKey and token are two names for the same key, with different values here; " +
+        "keep privateKey and remove token",
+    );
+  }
+  const name = privateKey ? "privateKey" : "token";
+  // The key is the site's credential: it means nothing without the site it belongs to.
+  if ((privateKey || token) && !config.site) {
+    throw new TypeError(`createCMS: ${name} needs site: pass both, or site alone`);
+  }
+  if (isBrowserKey(privateKey || token)) reportBrowserKey(`createCMS: ${name}`);
+}
+
+/**
+ * The value comes from a runtime secret, so the mistake shows only in production: the site keeps
+ * working without hosted telemetry (`resolveDestination` drops the key) instead of failing to load.
+ */
+function reportBrowserKey(where: string): void {
+  console.error(
+    `[decocms/blocks] ${where} got the site's public key, so hosted telemetry is off. The public ` +
+      "key belongs in the browser, in createAnalytics({ publicKey }); set the site's private key here.",
+  );
 }
 
 function resolveInterval(configured: number | undefined): number {
@@ -591,11 +630,12 @@ function identityOf(config: CMSConfig): string {
 }
 
 function fingerprintOf(config: CMSConfig, interval: number): Fingerprint {
+  const key = privateKeyOf(config);
   return {
     interval,
     telemetry: stableJson(config.telemetry ?? null),
     preview: stableJson(config.preview ?? null),
-    token: config.token ? fnv1a(config.token) : "",
+    token: key ? fnv1a(key) : "",
   };
 }
 

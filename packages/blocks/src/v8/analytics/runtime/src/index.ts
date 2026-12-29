@@ -252,12 +252,42 @@ function sendFinal(body: string): void {
   }
 }
 
+/** Whether beacons leave the page's origin: then the collector knows the site by `Origin`. */
+const CROSS_ORIGIN = (() => {
+  try {
+    return new URL(ENDPOINT, location.href).origin !== location.origin;
+  } catch {
+    return false;
+  }
+})();
+
+/** Cross-origin, sendBeacon's text/plain POST is `no-cors`, so under `Referrer-Policy: no-referrer`
+ *  or `same-origin` it says `Origin: null` and a site that lists its hosts loses the batch. A CORS
+ *  fetch always says the real origin, with no preflight for text/plain. It goes first only where
+ *  the browser has `keepalive` (without it the fetch dies with the page), and a refused one (the
+ *  64 KB quota) falls back to the beacon. If the batch did arrive, `event_id` dedups it. */
+function sendLast(body: string): void {
+  if (!CROSS_ORIGIN || typeof Request !== "function" || !("keepalive" in Request.prototype))
+    return sendFinal(body);
+  try {
+    fetch(ENDPOINT, {
+      method: "POST",
+      body,
+      keepalive: true,
+      headers: { "Content-Type": "text/plain" },
+    }).catch(() => sendFinal(body));
+    log("final via cors fetch", body.length);
+  } catch {
+    sendFinal(body);
+  }
+}
+
 function flush(final = false) {
   if (final) {
     // Drain everything, not one batch. A tab closing with 120 events queued would
     // otherwise deliver 50 and lose 70 — and nothing would report the loss.
     let batch: QueuedEvent[];
-    while ((batch = queue.drain()).length) sendFinal(payload(batch));
+    while ((batch = queue.drain()).length) sendLast(payload(batch));
     return;
   }
 

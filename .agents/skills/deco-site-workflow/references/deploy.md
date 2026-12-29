@@ -13,7 +13,8 @@ code. Each of the three can break the others if they go out in the wrong order.
 | `DECO_ORG` | the CLI only | no | Unset, unless the editor cannot find the site's org |
 | `DECO_STUDIO_URL` | the CLI's login only | no | Unset, except for a local or staging Studio |
 | `DECO_STUDIO_ORIGIN` | the bindings, at runtime | no | Unset, except to trust a local Studio's origin |
-| the site token passed as `createCMS({ token })` | your code | **yes** | A runtime secret (for example a Worker secret). Only for hosted telemetry |
+| the site's private key, passed as `createCMS({ privateKey })` (before 8.38, `token`) | your code | **yes** | A runtime secret (for example a Worker secret). Only for hosted telemetry |
+| the site's public key, passed as `createAnalytics({ publicKey })` | your browser code | no | In the code, or a build variable. Only for browser analytics |
 
 Commerce keys and other upstream credentials are runtime secrets of the deploy platform, read by code
 and passed as params. Content never holds secrets: `deco check` rejects the old `secret` blocks. On
