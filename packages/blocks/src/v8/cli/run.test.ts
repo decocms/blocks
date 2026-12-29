@@ -11,7 +11,7 @@ import {
   recorder,
   STORE_FILES,
 } from "./__tests__/fixture";
-import { parseFlags, runCli, USAGE } from "./run";
+import { commandHelp, parseFlags, runCli, USAGE } from "./run";
 
 let fixture: Fixture;
 afterEach(() => fixture?.remove());
@@ -71,6 +71,38 @@ describe("runCli", () => {
     expect(await runCli(["--help"], { reporter: out })).toBe(0);
     expect(out.text()).toBe(USAGE);
     expect(await runCli([], { reporter: recorder() })).toBe(64);
+  });
+
+  it("prints one command's help, and runs nothing", async () => {
+    const noFetch = () => {
+      throw new Error("no request");
+    };
+    for (const args of [["--help"], ["-h"], ["errors", "--help"], ["--nope", "--help"]]) {
+      const out = recorder();
+      const options = { reporter: out, cwd: "/", env: {}, fetch: noFetch };
+      expect(await runCli(["telemetry", ...args], options)).toBe(0);
+      expect(out.lines).toEqual([{ level: "info", message: commandHelp("telemetry") }]);
+    }
+    expect(commandHelp("telemetry")).toContain("deco telemetry logs [--level=error,warn]");
+    expect(commandHelp("telemetry")).toContain("vitals all four; the overview 24h, 7d)\n\nEvery");
+    expect(commandHelp("telemetry")).not.toContain("deco push");
+  });
+
+  it("has help for every command of the usage", () => {
+    const names = [...USAGE.split("\n\n")[1]!.matchAll(/^ {2}(\w+) /gm)].map((m) => m[1]!);
+    expect(names).toContain("skills");
+    for (const name of names)
+      expect(commandHelp(name)).toMatch(/^Usage:\n {2}deco \w+[\s\S]+\n\n {2}\S/);
+  });
+
+  it("gives the help as JSON, and refuses an unknown command's", async () => {
+    const stdout: string[] = [];
+    const options = { reporter: recorder(), stdout: (text: string) => stdout.push(text) };
+    expect(await runCli(["push", "--help", "--json"], options)).toBe(0);
+    expect(stdout.map((text) => JSON.parse(text))).toEqual([
+      { ok: true, help: commandHelp("push") },
+    ]);
+    expect(await runCli(["nope", "--help"], { reporter: recorder() })).toBe(64);
   });
 
   it("rejects an unknown command and bad flags as usage errors (exit 64)", async () => {
