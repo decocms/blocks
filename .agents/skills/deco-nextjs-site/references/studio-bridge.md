@@ -31,7 +31,7 @@ layout from being cached.
 |---|---|---|
 | `site` | required | The site's name in Studio |
 | `editShortcut` | `true` | "." (or Ctrl+Shift+E) on a page outside Studio opens it in Studio's editor; Ctrl or Cmd+"." in a new tab |
-| `studioOrigins` | `DECO_STUDIO_ORIGIN`, else Studio's production and staging origins | The exact origins the Studio channel trusts |
+| `studioOrigins` | `DECO_STUDIO_ORIGIN`, else Studio's production and staging origins and deco Editor's | The exact origins the Studio channel loads modules from |
 | `nonce` | none | The CSP nonce for the inline scripts |
 | `page` | none | The page on screen; a `StudioPage` on the page wins |
 
@@ -43,11 +43,15 @@ layout from being cached.
   or `parent`, and a test runner that rewrites "frame-busting" code (Cypress)
   serves the page as is.
 - **The Studio channel** runs on every page, production included (about
-  0.7 kB gzipped). Framed by a trusted origin, it posts `{ type: "deco:ready" }`
+  0.8 kB gzipped). Framed by a trusted origin, it posts `{ type: "deco:ready" }`
   and imports a module only when the answer `{ type: "deco:load", url }`
-  comes from exactly one trusted origin and names a URL on that origin. Not
-  framed, or framed by anyone else, it does nothing. It never evaluates a
-  script Studio sends. Message types are in `@decocms/blocks/protocol`.
+  names a URL whose origin is exactly one trusted origin. Not framed, or framed
+  by anyone else, it does nothing. It never evaluates a script Studio sends.
+  Message types are in `@decocms/blocks/protocol`.
+- **The editor inside deco.chat** works with nothing to configure: an MCP app
+  frames the site from `https://<label>.apps.decocms.com`, which may connect to
+  the channel. Anyone's MCP app runs there, so no module loads from it: never
+  add it to `studioOrigins` or to `script-src`.
 
 ## Which page "." opens
 
@@ -88,7 +92,9 @@ export default withDeco({
   restricts scripts only through `default-src` gets a `script-src` with
   `default-src`'s sources plus Studio's.
 - It adds `frame-ancestors` with Studio's only when the policy has none. A
-  site's own `frame-ancestors` is kept as is: add Studio's yourself.
+  site's own `frame-ancestors` is kept as is: add Studio's yourself
+  (`STUDIO_FRAME_ANCESTORS`; `https://*.decocms.com` covers the editor inside
+  deco.chat).
 - Options: `studioOrigins`, `frameAncestors` (other editors allowed to frame
   the site), `dev: true` (loopback may frame the site),
   `addFrameAncestors: false`.
@@ -102,7 +108,8 @@ Set `DECO_STUDIO_ORIGIN` to a comma-separated list of exact origins (for
 example `http://localhost:3000`). It replaces the default list for the
 channel and for `withStudioCsp`. Each entry must be an exact http(s) origin;
 anything else (a path, a wildcard) is dropped. An empty `studioOrigins={[]}`
-turns the channel off.
+turns the channel off, for the editor inside deco.chat too. With any other
+list that editor may still connect, but its modules load only from the list.
 
 `withDeco` adds Studio's hosts to `allowedDevOrigins`, so `next dev` serves
 its dev assets when Studio frames a local site.

@@ -1718,7 +1718,9 @@ describe("content-protocol.mdx", () => {
       /from "[./]*protocol\//.test(fs.readFileSync(path.join(PKG, "src/v8", f), "utf8")),
     );
     expect(offenders).toEqual([]);
-    const SHARED_LEAVES = ["canonical", "revisionId"].map((m) => path.join(PKG, "src/v8", m));
+    const SHARED_LEAVES = ["canonical", "revisionId", "preview/sandbox"].map((m) =>
+      path.join(PKG, "src/v8", m),
+    );
     for (const leaf of SHARED_LEAVES) {
       expect(fs.readFileSync(`${leaf}.ts`, "utf8"), leaf).not.toMatch(/^import /m);
     }
@@ -1743,7 +1745,7 @@ describe("content-protocol.mdx", () => {
           const target = path
             .resolve(path.dirname(path.join(PKG, "src/protocol", f)), spec)
             .replace(/\.tsx?$/, "");
-          // The canonical hash and the revision id shape are the SDK's own
+          // The canonical hash, the revision id shape and the MCP app sandbox are the SDK's own
           // dependency-free leaf modules (no imports at all); the protocol
           // re-exports them rather than keep a second copy.
           if (SHARED.includes(target)) continue;

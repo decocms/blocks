@@ -63,6 +63,7 @@ export {
   DEFAULT_STUDIO_ORIGIN,
   DEFAULT_STUDIO_ORIGINS,
   defineStudioModule,
+  MCP_APP_SANDBOX_ORIGIN,
   type ModuleMessage,
   type PageChannelMessage,
   STUDIO_PAGE_REFRESH,

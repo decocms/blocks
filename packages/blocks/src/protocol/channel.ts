@@ -6,34 +6,46 @@
  * every page) and Studio, which hosts the modules.
  *
  * The page trusts a list of Studio origins (the binding's: Studio's production
- * and staging origins by default, {@link DEFAULT_STUDIO_ORIGINS}), each
- * compared exactly, no wildcard. It is the only way Studio runs code in the
- * page: no message makes the page evaluate a script.
+ * and staging origins and deco Editor's by default,
+ * {@link DEFAULT_STUDIO_ORIGINS}), each compared exactly, no wildcard: modules
+ * load from those alone. The parent may be at one of them, or be an MCP app in
+ * deco.chat's sandbox ({@link MCP_APP_SANDBOX_ORIGIN}: the editor runs there, and
+ * so does anyone else's app, so it may connect but no code loads from it). It
+ * is the only way Studio runs code in the page: no message makes the page
+ * evaluate a script.
  *
  * 1. A framed page (`window.parent !== window`) posts `{ type: "deco:ready" }`
  *    to its parent once per trusted origin, each as the `targetOrigin` (the
  *    browser delivers it only if the parent is at that origin, so a parent of
  *    any other origin never receives it). Where the browser names the parent's
  *    origin (`location.ancestorOrigins`), the page posts to that origin alone,
- *    and only when it is trusted.
- * 2. Studio answers `{ type: "deco:load", url }`: an absolute URL of an ES
- *    module on Studio's own origin (versioned, served with CORS).
+ *    and only when it is trusted or the sandbox's; where it doesn't, the page
+ *    also posts to `document.referrer`'s origin when that is the sandbox's.
+ * 2. The parent answers `{ type: "deco:load", url }`: an absolute URL of an ES
+ *    module on a trusted origin (versioned, served with CORS).
  * 3. The page accepts the message only when `event.origin` is one of the
- *    trusted origins, the sender is the parent window, and the module URL's
- *    origin is the origin of that message; then it `import()`s the URL, once
- *    per URL, and calls the module's default export with a
- *    {@link StudioChannelContext} bound to that origin. It answers
+ *    trusted origins or the sandbox's, the sender is the parent window, and the
+ *    module URL's origin is exactly one of the trusted origins (never the
+ *    sandbox's, whoever asks); then it `import()`s the URL, once per URL, and
+ *    calls the module's default export with a {@link StudioChannelContext}
+ *    bound to the message's origin. It answers
  *    `{ type: "deco:loaded", url }`, or `{ type: "deco:load-error", url,
  *    message }` (a failed URL may be sent again), to that origin.
  * 4. Every later message from that origin whose `type` doesn't start with
  *    `deco:` (reserved for the channel) is handed to the listeners of each
  *    module it loaded; a module talks back with `send`, to that origin only.
  *
- * Not framed, framed by another origin, or a message that fails a check: the
- * bootstrap does nothing. The binding adds the same origins to the page's
- * Content Security Policy (`script-src`, for the modules, and
- * `frame-ancestors`); the bootstrap's inline script takes the site's `nonce`.
+ * A module must treat its messages as coming from any MCP app: check what they
+ * carry, and never evaluate it or fetch another origin's HTML for it.
+ *
+ * Not framed, framed by another origin, an empty list, or a message that fails
+ * a check: the bootstrap does nothing. The binding adds the trusted origins to
+ * the page's Content Security Policy (`script-src`, for the modules, and
+ * `frame-ancestors`, whose `https://*.decocms.com` covers the sandbox); the
+ * sandbox is never in `script-src`. The bootstrap's inline script takes the
+ * site's `nonce`.
  */
+export { MCP_APP_SANDBOX_ORIGIN } from "../v8/preview/sandbox.ts";
 
 /** Studio's production origin. */
 export const DEFAULT_STUDIO_ORIGIN = "https://studio.decocms.com";
@@ -62,7 +74,7 @@ export interface ChannelReadyMessage {
   type: "deco:ready";
 }
 
-/** Studio → page: import this module (an absolute URL on Studio's origin). */
+/** Studio → page: import this module (an absolute URL on one of the trusted origins). */
 export interface ChannelLoadMessage {
   type: "deco:load";
   url: string;
@@ -104,13 +116,17 @@ export interface StudioChannelContext<
   In extends ModuleMessage = ModuleMessage,
   Out extends ModuleMessage = ModuleMessage,
 > {
-  /** The Studio origin this module was loaded from (the `deco:load` message's, checked exactly). */
+  /**
+   * The origin of the parent that asked for this module (the `deco:load`
+   * message's): a trusted origin, or the MCP app sandbox's. The module's own
+   * origin is `url`'s.
+   */
   readonly studioOrigin: string;
   /** The URL this module was loaded from. */
   readonly url: string;
-  /** Posts a message to Studio (addressed to `studioOrigin` only). */
+  /** Posts a message to the parent (addressed to `studioOrigin` only). */
   send(message: Out): void;
-  /** Listens to Studio's module messages from `studioOrigin`; returns the unsubscribe. */
+  /** Listens to the parent's module messages from `studioOrigin`; returns the unsubscribe. */
   on(listener: (message: In) => void): () => void;
 }
 

@@ -7,7 +7,8 @@
  * page in place of the field's default form.
  *
  * It trusts the list of exact origins the binding passes (`studioOrigins()`),
- * as the Studio channel does. Framed (`window.parent !== window`), it posts
+ * and, unlike the Studio channel, no MCP app in deco.chat's sandbox: anyone's app
+ * runs there, and a widget holds the field's value. Framed (`window.parent !== window`), it posts
  * `ready` with each trusted origin as the `targetOrigin` (where the browser
  * names the parent's origin, `location.ancestorOrigins`, to that one alone,
  * when it is trusted). It accepts a message only from `window.parent` at

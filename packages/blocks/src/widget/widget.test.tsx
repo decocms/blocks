@@ -127,6 +127,11 @@ describe("WidgetHost", () => {
     const editor = mount({}, { ancestors: [EDITOR, "https://elsewhere.example"] });
     expect(editor.posted.mock.calls).toEqual([[READY, EDITOR]]);
     cleanup?.();
+    // The Studio channel lets an MCP app's sandbox connect; a widget, which shows and edits content, doesn't.
+    const app = mount({}, { ancestors: ["https://a.apps.decocms.com"] });
+    app.send(init([{ x: 1, y: 1 }]), "https://a.apps.decocms.com");
+    expect(app.posted).not.toHaveBeenCalled();
+    cleanup?.();
     const evil = mount({}, { ancestors: ["https://evil.example"] });
     expect(evil.posted).not.toHaveBeenCalled();
     expect(evil.container.textContent).toBe(

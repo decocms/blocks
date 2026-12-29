@@ -27,7 +27,7 @@ describe("the names withDeco repeats are the package's (src/draft.ts, src/studio
       (h) => h.replace(/^wildcard\./, "**."),
     );
     expect(STUDIO_DEV_ORIGINS).toEqual(fromPackage);
-    for (const host of ["studio.decocms.com", "a.b.decocms.com", "decocms.com"]) {
+    for (const host of ["studio.decocms.com", "a.apps.decocms.com", "decocms.com"]) {
       expect(isStudioOrigin(`https://${host}`)).toBe(true);
     }
   });

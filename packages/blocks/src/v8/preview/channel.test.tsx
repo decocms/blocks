@@ -2,7 +2,12 @@
 import { gzipSync } from "node:zlib";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defineStudioModule, type StudioChannelContext } from "../../protocol/channel.ts";
+import {
+  DEFAULT_STUDIO_ORIGINS,
+  defineStudioModule,
+  MCP_APP_SANDBOX_ORIGIN,
+  type StudioChannelContext,
+} from "../../protocol/channel.ts";
 import { STUDIO_CHANNEL_SCRIPT, StudioChannel } from "./StudioChannel.ts";
 
 const STUDIO = "https://studio.decocms.com";
@@ -10,6 +15,9 @@ const STAGING = "https://studio-stg.decocms.com";
 /** What a binding passes by default: Studio's production and staging origins. */
 const ORIGINS = [STUDIO, STAGING];
 const MODULE = `${STUDIO}/_modules/v1/wireframe.js`;
+/** An MCP app in deco.chat's sandbox; the label changes. */
+const APP = "https://0a1b-2c3d.apps.decocms.com";
+const EDITOR = "https://editor.decocms.com";
 
 type Importer = (url: string) => Promise<unknown>;
 const G = globalThis as { __decoTestImport?: Importer; __decoTestAncestors?: unknown };
@@ -18,13 +26,14 @@ const G = globalThis as { __decoTestImport?: Importer; __decoTestAncestors?: unk
  * Runs the bootstrap the way a browser does: the server-rendered script as
  * `document.currentScript`, its text evaluated once, with `import()` routed
  * to `importer` (jsdom can't fetch a module) and `location.ancestorOrigins`
- * to `ancestors` (jsdom has none, as Firefox).
+ * to `ancestors` (jsdom has none, as a browser that doesn't name the parent).
  */
 function mount(
   studioOrigins: readonly string[],
   framed: boolean,
   importer: Importer = vi.fn(),
   ancestors?: string[],
+  referrer = "",
 ) {
   const host = document.createElement("div");
   host.innerHTML = renderToStaticMarkup(<StudioChannel studioOrigins={studioOrigins} />);
@@ -51,9 +60,11 @@ function mount(
   expect(source).not.toContain("import(h)");
   expect(source).not.toContain("location.ancestorOrigins");
   Object.defineProperty(document, "currentScript", { value: script, configurable: true });
+  const referred = vi.spyOn(document, "referrer", "get").mockReturnValue(referrer);
   try {
     new Function(source)();
   } finally {
+    referred.mockRestore();
     Object.defineProperty(document, "currentScript", { value: null, configurable: true });
     spy.mockRestore();
   }
@@ -225,7 +236,7 @@ describe("StudioChannel", () => {
     expect(importer.mock.calls).toEqual([["http://localhost:3000/m.js"]]);
   });
 
-  it("loads a module only from the origin of the message that asked for it, and binds the module to it", async () => {
+  it("loads a module from any origin of the list, and binds it to the origin of the message that asked", async () => {
     const seen: unknown[] = [];
     let channel: StudioChannelContext | undefined;
     const importer = vi.fn(async () => ({
@@ -236,12 +247,28 @@ describe("StudioChannel", () => {
     }));
     const page = mount(ORIGINS, true, importer);
     unmount = page.unmount;
-    // Both origins are trusted, but a message from one never names a module on the other.
+    // The list is one trust: a parent at one of its origins may name a module on another.
     page.post({ type: "deco:load", url: MODULE }, STAGING);
-    page.post({ type: "deco:load", url: `${STAGING}/_modules/v1/wireframe.js` }, STUDIO);
     await flush();
-    expect(importer).not.toHaveBeenCalled();
+    expect(importer.mock.calls).toEqual([[MODULE]]);
+    expect(channel?.studioOrigin).toBe(STAGING);
+    expect(channel?.url).toBe(MODULE);
+    page.post({ type: "wireframe:select", id: "prod" }, STUDIO);
+    expect(seen).toEqual([]);
+    page.unmount();
+  });
 
+  it("the module hears and answers only the origin that asked for it", async () => {
+    const seen: unknown[] = [];
+    let channel: StudioChannelContext | undefined;
+    const importer = vi.fn(async () => ({
+      default: (context: StudioChannelContext) => {
+        channel = context;
+        context.on((m) => seen.push(m));
+      },
+    }));
+    const page = mount(ORIGINS, true, importer);
+    unmount = page.unmount;
     page.posted.mockClear();
     const staged = `${STAGING}/_modules/v1/wireframe.js`;
     page.post({ type: "deco:load", url: staged }, STAGING);
@@ -358,8 +385,169 @@ describe("StudioChannel", () => {
   });
 
   it("stays small: it ships inline in every page, production included", () => {
-    // 1.4 kB raw, about 0.7 kB gzipped, in each page's HTML; no client JS.
-    expect(STUDIO_CHANNEL_SCRIPT.length).toBeLessThan(1450);
-    expect(gzipSync(STUDIO_CHANNEL_SCRIPT).length).toBeLessThan(760);
+    // 1.6 kB raw, about 0.8 kB gzipped, in each page's HTML; no client JS.
+    expect(STUDIO_CHANNEL_SCRIPT.length).toBeLessThan(1600);
+    expect(gzipSync(STUDIO_CHANNEL_SCRIPT).length).toBeLessThan(840);
+  });
+
+  describe("an MCP app in deco.chat's sandbox (https://<label>.apps.decocms.com)", () => {
+    const LOOK_ALIKES = [
+      "https://apps.decocms.com",
+      "https://apps.decocms.com.evil.test",
+      "https://a.apps.decocms.com.evil.test",
+      "https://a.appsxdecocms.com",
+      "https://a.apps.decocms.comx",
+      "https://evilapps.decocms.com",
+      "https://a.b.apps.decocms.com",
+      "http://a.apps.decocms.com",
+      "https://a.apps.decocms.com:8443",
+      "https://a.apps.decocms.com/",
+      "https://a.apps.decocms.com\n",
+      "https://evil.test/https://a.apps.decocms.com",
+      "https://evil.test#.apps.decocms.com",
+      "null",
+      "",
+    ];
+
+    it("one rule, in the protocol and in the page's script", () => {
+      expect(MCP_APP_SANDBOX_ORIGIN.flags).toBe("");
+      expect(STUDIO_CHANNEL_SCRIPT).toContain(`${MCP_APP_SANDBOX_ORIGIN}.test(`);
+      expect(MCP_APP_SANDBOX_ORIGIN.test(APP)).toBe(true);
+      for (const origin of LOOK_ALIKES) {
+        expect(MCP_APP_SANDBOX_ORIGIN.test(origin), origin).toBe(false);
+      }
+      // None of the origins a page loads code from is a sandbox.
+      for (const origin of DEFAULT_STUDIO_ORIGINS) {
+        expect(MCP_APP_SANDBOX_ORIGIN.test(origin), origin).toBe(false);
+      }
+    });
+
+    it("connects: ready, a module from deco Editor, messages both ways", async () => {
+      const seen: unknown[] = [];
+      let channel: StudioChannelContext | undefined;
+      const importer = vi.fn(async () => ({
+        default: (context: StudioChannelContext) => {
+          channel = context;
+          context.on((m) => seen.push(m));
+        },
+      }));
+      const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [APP, "https://chat.example"]);
+      unmount = page.unmount;
+      expect(page.posted.mock.calls).toEqual([[READY, APP]]);
+      const url = `${EDITOR}/studio-modules/v1/wireframe.js`;
+      page.post({ type: "deco:load", url }, APP);
+      await flush();
+      expect(importer.mock.calls).toEqual([[url]]);
+      expect(page.posted.mock.calls.at(-1)).toEqual([{ type: "deco:loaded", url }, APP]);
+      expect(channel?.studioOrigin).toBe(APP);
+      page.post({ type: "wireframe:activate" }, APP);
+      // Another app's message, or Studio's, isn't this module's.
+      page.post({ type: "wireframe:deactivate" }, "https://other.apps.decocms.com");
+      page.post({ type: "wireframe:deactivate" }, STUDIO);
+      expect(seen).toEqual([{ type: "wireframe:activate" }]);
+      channel?.send({ type: "wireframe:hover" });
+      expect(page.posted.mock.calls.at(-1)).toEqual([{ type: "wireframe:hover" }, APP]);
+    });
+
+    it("never makes the page run its own code: modules load only from the exact list", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [APP]);
+      unmount = page.unmount;
+      page.posted.mockClear();
+      const urls = [
+        `${APP}/evil.js`,
+        "https://other.apps.decocms.com/evil.js",
+        "https://admin.decocms.com/x.js",
+        "https://evil.test/evil.js",
+        `${EDITOR}.evil.test/x.js`,
+        `${EDITOR}:8443/x.js`,
+        `https://editor.decocms.com@evil.test/x.js`,
+        "http://editor.decocms.com/x.js",
+        "data:text/javascript,alert(1)",
+        // Its origin is the one in the URL.
+        `blob:${EDITOR}/0b7e`,
+        "javascript:alert(1)",
+        "/x.js",
+      ];
+      for (const url of urls) page.post({ type: "deco:load", url }, APP);
+      await flush();
+      expect(importer).not.toHaveBeenCalled();
+      expect(page.posted).not.toHaveBeenCalled();
+    });
+
+    it("no trusted parent brings a module from the sandbox either", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [EDITOR]);
+      unmount = page.unmount;
+      page.post({ type: "deco:load", url: `${APP}/evil.js` }, EDITOR);
+      await flush();
+      expect(importer).not.toHaveBeenCalled();
+    });
+
+    it("an origin that only looks like it gets no ready and loads nothing", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      for (const origin of LOOK_ALIKES) {
+        const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [origin]);
+        page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, origin);
+        await flush();
+        expect(page.posted, origin).not.toHaveBeenCalled();
+        page.unmount();
+      }
+      expect(importer).not.toHaveBeenCalled();
+    });
+
+    it("ignores the sandbox's message when it doesn't come from the parent window", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [APP]);
+      unmount = page.unmount;
+      page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, APP, window);
+      page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, APP, null);
+      await flush();
+      expect(importer).not.toHaveBeenCalled();
+    });
+
+    it("where the browser doesn't name the parent, the referrer does, only for the sandbox", () => {
+      const all = DEFAULT_STUDIO_ORIGINS.map((origin) => [READY, origin]);
+      const cases: [string, unknown[]][] = [
+        [`${APP}/`, [...all, [READY, APP]]],
+        [`${APP}/app.html?x=1`, [...all, [READY, APP]]],
+        [`${EDITOR}/`, all],
+        ["https://a.apps.decocms.com.evil.test/", all],
+        ["https://evil.test/https://a.apps.decocms.com", all],
+        ["", all],
+      ];
+      for (const [referrer, expected] of cases) {
+        const page = mount(DEFAULT_STUDIO_ORIGINS, true, vi.fn(), undefined, referrer);
+        expect(page.posted.mock.calls, referrer).toEqual(expected);
+        page.unmount();
+      }
+      // A named parent wins: the referrer is a page's previous address, not proof.
+      const named = mount(DEFAULT_STUDIO_ORIGINS, true, vi.fn(), ["https://evil.test"], `${APP}/`);
+      unmount = named.unmount;
+      expect(named.posted).not.toHaveBeenCalled();
+    });
+
+    it("an empty list turns the channel off for the sandbox too", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      const page = mount([], true, importer, [APP], `${APP}/`);
+      unmount = page.unmount;
+      page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, APP);
+      await flush();
+      expect(page.listeners).toEqual([]);
+      expect(page.posted).not.toHaveBeenCalled();
+      expect(importer).not.toHaveBeenCalled();
+    });
+
+    it("a list the binding replaced still lets it connect, and loads modules from that list alone", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      const page = mount(["http://localhost:3000"], true, importer, [APP]);
+      unmount = page.unmount;
+      expect(page.posted.mock.calls).toEqual([[READY, APP]]);
+      for (const url of [`${APP}/x.js`, `${EDITOR}/x.js`, "http://localhost:3000/m.js"]) {
+        page.post({ type: "deco:load", url }, APP);
+      }
+      await flush();
+      expect(importer.mock.calls).toEqual([["http://localhost:3000/m.js"]]);
+    });
   });
 });
