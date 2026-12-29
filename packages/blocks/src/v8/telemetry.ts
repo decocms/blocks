@@ -29,8 +29,13 @@ const HOSTED_TELEMETRY_ENDPOINT = "https://otel.decocms.com";
 
 const SINK = Symbol.for("decocms.blocks.telemetry");
 const FLUSH_MS = 10_000;
-/** How long a scheduled batch may stay pending (its task waits `FLUSH_MS` at most) before another replaces it. */
+/** Behind a host's background hook, the longest a request is kept alive for an open batch window. */
+const HOLD_MS = 2_500;
+/** How often a held request checks if it can go, and how old a hold is before a later request takes it over. */
+const HOLD_STEP_MS = 500;
+/** A batch timer (no background hook) pending longer than this is taken for dead. */
 const SCHEDULE_DEADLINE_MS = 2 * FLUSH_MS;
+const MINUTE_MS = 60_000;
 const MAX_LOGS = 200;
 /** Info events (`event()`) kept per batch, apart from the error logs. */
 const MAX_EVENTS = 100;
@@ -98,6 +103,8 @@ export interface ClientTelemetry {
 interface Histogram {
   name: string;
   attributes: Attributes;
+  /** When its last value was measured (epoch ms); all of them are in that minute. */
+  last: number;
   count: number;
   sum: number;
   min: number;
@@ -178,8 +185,6 @@ export class TelemetryPipeline {
   #spans: (SpanInput & { spanId: string })[] = [];
   #windowStart = Date.now();
   #scheduled: { at: number } | undefined;
-  /** When the last measurement arrived (epoch ms; -Infinity before the first). */
-  #lastMeasured = Number.NEGATIVE_INFINITY;
   #sending = new Set<Promise<void>>();
 
   constructor(destination: Destination) {
@@ -219,12 +224,16 @@ export class TelemetryPipeline {
 
   histogram(name: string, attributes: Attributes, seconds: number): void {
     if (!this.measuring()) return;
-    const key = `${name}\u0000${JSON.stringify(attributes)}`;
+    // One point per minute: a batch that spans two, or leaves later, still
+    // counts each value in the minute it was measured.
+    const now = Date.now();
+    const key = `${name}\u0000${Math.floor(now / MINUTE_MS)}\u0000${JSON.stringify(attributes)}`;
     let histogram = this.#histograms.get(key);
     if (histogram === undefined) {
       histogram = {
         name,
         attributes,
+        last: now,
         count: 0,
         sum: 0,
         min: Number.POSITIVE_INFINITY,
@@ -233,6 +242,7 @@ export class TelemetryPipeline {
       };
       this.#histograms.set(key, histogram);
     }
+    histogram.last = Math.max(histogram.last, now);
     histogram.count++;
     histogram.sum += seconds;
     histogram.min = Math.min(histogram.min, seconds);
@@ -417,8 +427,10 @@ export class TelemetryPipeline {
                           aggregationTemporality: 1, // DELTA
                           dataPoints: points.map((h) => ({
                             attributes: encode(h.attributes),
-                            startTimeUnixNano: nanos(start),
-                            timeUnixNano: nanos(now),
+                            startTimeUnixNano: nanos(
+                              Math.max(start, Math.floor(h.last / MINUTE_MS) * MINUTE_MS),
+                            ),
+                            timeUnixNano: nanos(h.last),
                             count: String(h.count),
                             sum: h.sum,
                             min: h.min,
@@ -523,40 +535,40 @@ export class TelemetryPipeline {
 
   #schedule(): void {
     const now = Date.now();
-    // An isolate with no measurement for a whole window may see no further
-    // request, so only then is a request asked to wait the window out.
-    const idle = now - this.#lastMeasured >= FLUSH_MS;
-    this.#lastMeasured = now;
-    // The task's timer dies with the request that scheduled it: past the
-    // deadline, this measurement schedules another.
-    if (this.#scheduled !== undefined && now - this.#scheduled.at < SCHEDULE_DEADLINE_MS) return;
+    const age = this.#scheduled === undefined ? undefined : now - this.#scheduled.at;
     const mine = { at: now };
-    const done = () => {
-      if (this.#scheduled === mine) this.#scheduled = undefined;
-    };
     if (!hasBackgroundHook()) {
+      if (age !== undefined && age < SCHEDULE_DEADLINE_MS) return;
       this.#scheduled = mine;
       later(FLUSH_MS, () => {
-        done();
+        if (this.#scheduled === mine) this.#scheduled = undefined;
         void this.flush();
       });
       return;
     }
-    // On Workers a background task holding a timer keeps its request alive
-    // (wall time, the request span, Cloudflare's own duration) until the timer
-    // ends. A busy isolate's batch leaves with the first measurement after its
-    // window closes, so no request there waits. A cold or idle isolate keeps
-    // the window inside the host's background promise (waitUntil), so even
-    // one request exports without a later measurement. The cost: a busy
-    // isolate's open window (< FLUSH_MS of data, failures included) waits for
-    // the next measurement, and is lost if the isolate is evicted first.
-    if (!idle && now - this.#windowStart < FLUSH_MS) return;
+    // On Workers no timer outlives its request, so data nobody holds is lost
+    // if no measurement follows. A background task that waits keeps its
+    // request alive (wall time, the request span), so each one waits briefly
+    // and hands over: the first measurement HOLD_STEP_MS later takes the hold
+    // and the earlier request goes, without a send. The batch leaves when no
+    // measurement took over for HOLD_MS, or when its window closes. So a busy
+    // isolate sends once per window, a burst before a silence is sent whole,
+    // and no request is kept longer than HOLD_MS. A hold whose request died
+    // is taken over the same way. (`age` is negative after a clock set back.)
+    if (age !== undefined && age >= 0 && age < HOLD_STEP_MS) return;
     this.#scheduled = mine;
+    const closed = () => Date.now() - this.#windowStart >= FLUSH_MS;
+    // Data already held in a closed window leaves now. With none held, one
+    // step lets the rest of this request, or of a burst, share the batch.
+    const held = age !== undefined;
     runInBackground(async () => {
-      const remaining = Math.min(FLUSH_MS, FLUSH_MS - (Date.now() - this.#windowStart));
-      if (remaining > 0) await new Promise<void>((resolve) => later(remaining, resolve));
+      for (let waited = 0; waited < HOLD_MS; waited += HOLD_STEP_MS) {
+        if (closed() && (held || Date.now() - now >= HOLD_STEP_MS)) break;
+        await new Promise<void>((resolve) => later(HOLD_STEP_MS, resolve));
+        if (this.#scheduled !== mine) return; // a later request holds the batch now
+      }
       // Measurements during the send must be able to schedule their own batch.
-      done();
+      if (this.#scheduled === mine) this.#scheduled = undefined;
       await this.flush();
     });
   }

@@ -704,26 +704,26 @@ describe("warning and error logs over OTLP", () => {
     });
   });
 
-  it("a batch whose request went away is replaced past 20 s, and its late task doesn't free the new one", async () => {
+  it("a batch whose request went away is taken over after 500 ms, and its late task doesn't free the new one", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     vi.setSystemTime(0);
     await withLogCollector(async (pipeline, payloads) => {
       pipeline.error("orphaned", {});
       const [dead] = tasks.splice(0); // its request ended: the task never runs on
-      vi.setSystemTime(19_999);
+      vi.setSystemTime(499);
       pipeline.error("still held", {});
       expect(tasks).toHaveLength(0);
-      vi.setSystemTime(20_000);
+      vi.setSystemTime(500);
       pipeline.error("taken over", {});
       expect(tasks).toHaveLength(1);
-      vi.setSystemTime(30_000); // the late task finds its window over and runs at once
-      await dead?.();
-      vi.setSystemTime(39_999);
+      vi.setSystemTime(900); // the late task finds another request holding the batch and goes
+      const late = dead?.();
+      vi.setSystemTime(999);
       pipeline.error("after the late task", {});
       expect(tasks).toHaveLength(1);
       const background = Promise.all(tasks.splice(0).map((task) => task()));
-      await vi.advanceTimersByTimeAsync(10_000);
-      await background;
+      await vi.advanceTimersByTimeAsync(2_500);
+      await Promise.all([background, late]);
       expect(wireLogs(payloads).map((log) => log.body.stringValue)).toEqual([
         "orphaned",
         "still held",
@@ -739,11 +739,11 @@ describe("warning and error logs over OTLP", () => {
     await withLogCollector(async (pipeline, payloads) => {
       pipeline.error("before manual flush", {});
       const background = Promise.all(tasks.splice(0).map((task) => task()));
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(400);
       await pipeline.flush();
       pipeline.warn("after manual flush", {});
       expect(tasks).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(2_100);
       await background;
       expect(wireLogs(payloads).map((log) => log.body.stringValue)).toEqual([
         "before manual flush",
@@ -821,55 +821,137 @@ describe("sending", () => {
     await expect(runBackground()).resolves.toBeUndefined();
   });
 
-  it("with a binding's hook, a busy isolate's requests share a batch without any request waiting for it", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
-    const { sent } = collector();
-    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
-    await vi.advanceTimersByTimeAsync(10_000); // the first batch window is already open
-    await upstream("https://search.example/q");
-    await Promise.all(tasks.splice(0).map((task) => task()));
-    expect(sent).toHaveLength(1);
+  describe("behind a background hook (Workers' waitUntil)", () => {
+    /** How long each background task kept its request alive, in ms. */
+    let holds: number[];
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+      vi.setSystemTime(0);
+      vi.stubGlobal("CompressionStream", undefined); // gzip runs on real time
+      holds = [];
+      // As waitUntil does: the task starts at once and keeps its request alive.
+      (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK] = (task: () => Promise<void>) => {
+        const start = Date.now();
+        void task().then(() => holds.push(Date.now() - start));
+      };
+    });
 
-    // The next requests, inside the new window: none of them is kept alive.
-    await vi.advanceTimersByTimeAsync(4_000);
-    await upstream("https://search.example/q");
-    await vi.advanceTimersByTimeAsync(4_000);
-    await upstream("https://search.example/q");
-    expect(tasks).toHaveLength(0);
-    expect(sent).toHaveLength(1);
+    function start(defaults?: { errorSampleRate: number }) {
+      const { sent } = collector();
+      createCMS({
+        blocks: docsBlocks(),
+        content: docsSnapshot(),
+        telemetry: { endpoint: ENDPOINT, defaults },
+      });
+      return sent;
+    }
+    const points = (sent: Sent[]) =>
+      sent
+        .filter((batch) => batch.url.endsWith("/v1/metrics"))
+        .flatMap(
+          (batch) =>
+            batch.body.resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints as {
+              count: string;
+              startTimeUnixNano: string;
+              timeUnixNano: string;
+            }[],
+        );
+    const counted = (sent: Sent[]) => points(sent).reduce((sum, p) => sum + Number(p.count), 0);
+    async function requests(count: number, everyMs: number) {
+      for (let i = 0; i < count; i++) {
+        await upstream("https://search.example/q");
+        await vi.advanceTimersByTimeAsync(everyMs);
+      }
+    }
+    it("a lone request leaves by itself, without another request", async () => {
+      const sent = start();
+      await upstream("https://search.example/q");
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      expect(sent).toHaveLength(1);
+      expect(counted(sent)).toBe(1);
+    });
 
-    // The first measurement after the window closes sends the batch at once.
-    await vi.advanceTimersByTimeAsync(4_000);
-    await upstream("https://search.example/q");
-    expect(tasks).toHaveLength(1);
-    await Promise.all(tasks.splice(0).map((task) => task()));
-    expect(sent).toHaveLength(2);
-    const point =
-      sent[1]?.body.resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints[0];
-    expect(point.count).toBe("3");
-  });
+    it("a burst right after a batch, then silence, loses nothing", async () => {
+      const sent = start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await requests(1, 500); // an idle isolate's first request: its batch leaves
+      await requests(30, 30); // inside the window that batch opened
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      expect(counted(sent)).toBe(31);
+      expect(sent).toHaveLength(2);
+    });
 
-  it("with a binding's hook, a young batch after a burst waits for the next measurement, which sends it once its window has closed", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
-    const { sent } = collector();
-    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
-    await vi.advanceTimersByTimeAsync(10_000);
-    await upstream("https://search.example/q");
-    await Promise.all(tasks.splice(0).map((task) => task()));
-    expect(sent).toHaveLength(1);
+    it("a burst longer than the window, then silence, loses nothing", async () => {
+      const sent = start();
+      await requests(30, 500);
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      expect(counted(sent)).toBe(30);
+      expect(sent.length).toBeLessThanOrEqual(3);
+    });
 
-    // A short window later, then idle: the young batch waits for the next measurement.
-    await vi.advanceTimersByTimeAsync(2_000);
-    await upstream("https://search.example/q");
-    expect(tasks).toHaveLength(0);
+    it("a busy isolate sends once per window and keeps no request alive for it", async () => {
+      const sent = start();
+      await requests(600, 100); // 10/s for a minute
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      expect(counted(sent)).toBe(600);
+      expect(sent.length).toBeLessThanOrEqual(7);
+      expect(Math.max(...holds)).toBeLessThanOrEqual(1_000);
+    });
 
-    // Idle for longer than a window: the window has closed, so it leaves now.
-    await vi.advanceTimersByTimeAsync(30_000);
-    await upstream("https://search.example/q");
-    await Promise.all(tasks.splice(0).map((task) => task()));
-    expect(sent).toHaveLength(2);
+    it("no request is kept alive longer than 2.5 s, whatever the traffic", async () => {
+      const sent = start();
+      let count = 0;
+      for (const everyMs of [50, 400, 1_000, 2_400, 2_600, 7_000, 9_900, 15_000]) {
+        await requests(12, everyMs);
+        count += 12;
+      }
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      expect(counted(sent)).toBe(count);
+      expect(Math.max(...holds)).toBeLessThanOrEqual(2_500);
+    });
+
+    it("an error log right after a batch, then silence, is sent with its own time", async () => {
+      const sent = start({ errorSampleRate: 1 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await requests(1, 500);
+      currentTelemetry()!.error("the last failure", {});
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      const logs = sent
+        .filter((batch) => batch.url.endsWith("/v1/logs"))
+        .flatMap((batch) => batch.body.resourceLogs[0].scopeLogs[0].logRecords);
+      expect(logs).toMatchObject([
+        { body: { stringValue: "the last failure" }, timeUnixNano: "60500000000" },
+      ]);
+    });
+
+    it("a request that died while holding the batch is replaced by the next one", async () => {
+      const sent = start();
+      const hook = (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK];
+      (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK] = () => {}; // its task never runs
+      await upstream("https://search.example/q");
+      (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK] = hook;
+      await vi.advanceTimersByTimeAsync(500);
+      await upstream("https://search.example/q");
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      expect(counted(sent)).toBe(2);
+    });
+
+    it("counts each request in the minute it was measured", async () => {
+      const sent = start();
+      await vi.advanceTimersByTimeAsync(59_000);
+      await requests(4, 400); // 59.0, 59.4, 59.8 and 60.2 s
+      await vi.advanceTimersByTimeAsync(2_500); // silence
+      const at = points(sent).map((p) => [
+        Number(p.count),
+        Number(p.startTimeUnixNano) / 1e6,
+        Number(p.timeUnixNano) / 1e6,
+      ]);
+      expect(at.reduce((sum, [count]) => sum + count!, 0)).toBe(4);
+      for (const [, from, to] of at) {
+        expect(Math.floor(from! / 60_000)).toBe(Math.floor(to! / 60_000));
+      }
+      expect(at.filter(([, , to]) => to! >= 60_000)).toEqual([[1, 60_000, 60_200]]);
+    });
   });
 
   it("with a binding's hook, a lone request after a held batch left waits only the rest of the window", async () => {
