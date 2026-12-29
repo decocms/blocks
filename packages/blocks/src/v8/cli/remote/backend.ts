@@ -4,7 +4,7 @@
  * are at `POST <editor>/api/cli/v1/<org>/<site>/tools/<tool>`. The org is
  * `DECO_ORG`, else the editor finds it (`GET <editor>/api/cli/v1/sites/<site>`:
  * the one project of the person's orgs with this site). The CLI never calls
- * Studio's content API, and no Studio switch ("Blocks v8 site", "Editor v8")
+ * Studio's content API (only `deco keys` calls Studio), and no Studio switch ("Blocks v8 site", "Editor v8")
  * is read. Every failure here is an error.
  */
 import { CliError, EXIT, packageVersion } from "../root.ts";

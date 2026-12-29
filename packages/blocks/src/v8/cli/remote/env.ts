@@ -7,9 +7,9 @@
  * (`npx decocms auth token --target=<DECO_STUDIO_URL>`): the blocks CLI has no
  * login of its own, and the login stays Studio's, because the editor takes
  * Studio's tokens and exchanges them for its app token. `DECO_STUDIO_URL` is
- * used only for that login; the blocks CLI makes no HTTP call to Studio.
+ * used for that login and for `deco keys`, the one command that calls Studio (it signs the site's keys).
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { CliError, EXIT } from "../root.ts";
 
 export const DEFAULT_STUDIO_URL = "https://studio.decocms.com";
@@ -22,7 +22,7 @@ function withoutTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-/** Studio's base, `DECO_STUDIO_URL` with no trailing `/`: the `--target` of Studio CLI's login only. */
+/** Studio's base, `DECO_STUDIO_URL` with no trailing `/`: the `--target` of Studio CLI's login, and `deco keys`. */
 export function studioUrl(env: Env): string {
   const value = env.DECO_STUDIO_URL?.trim();
   return withoutTrailingSlash(value ? value : DEFAULT_STUDIO_URL);
@@ -74,6 +74,48 @@ export const runCommand: CommandRunner = (file, args) =>
       },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
+  });
+
+/** A finished command: what it wrote, and its exit code (`null`: it did not start, or was stopped). */
+export interface CommandResult {
+  code: number | null;
+  output: string;
+  stdout: string;
+}
+
+/**
+ * Runs a command with `input` on its stdin, the only place for a secret: arguments and the environment can be read by
+ * other processes. `env` is its whole environment. Never rejects. Tests replace it.
+ */
+export type InputRunner = (
+  file: string,
+  args: string[],
+  options: { cwd: string; input: string; env: Env },
+) => Promise<CommandResult>;
+
+export const runWithInput: InputRunner = (file, args, options) =>
+  new Promise((resolve) => {
+    const command = commandFor(file, args);
+    const child = spawn(command.file, command.args, {
+      cwd: options.cwd,
+      env: options.env,
+      shell: command.shell,
+      timeout: 120_000,
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      stdout += text;
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      stderr += text;
+    });
+    child.on("error", (error) => resolve({ code: null, output: error.message, stdout: "" }));
+    child.on("close", (code) => resolve({ code, output: `${stderr}\n${stdout}`, stdout }));
+    // A command that ends before it reads its input: its exit code says what happened.
+    child.stdin.on("error", () => {});
+    child.stdin.end(options.input);
   });
 
 /**

@@ -38,10 +38,10 @@ Missing data is not a failure (exit 0): check `available` and `reason` before yo
 
 | `reason` | Means | Do |
 |---|---|---|
-| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Look at the editor's Settings, Site data. With no keys, an owner or admin can try to create them, but Studio refuses that too while it can't confirm the owner. If it refuses, or the keys exist, ask deco support to confirm that the site belongs to the organization. With `DECO_TOKEN`, try the Studio login first. If the answer has a `detail`, use the table below |
+| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Run `deco keys`, or look at the editor's Settings, Site data. With no keys, an owner or admin can try to create them ([`deco keys create`](./keys.md)), but Studio refuses that too while it can't confirm the owner. If it refuses, or the keys exist, ask deco support to confirm that the site belongs to the organization. With `DECO_TOKEN`, try the Studio login first. If the answer has a `detail`, use the table below |
 | `not_configured` | This deco Editor can't read browser data yet | Nothing in the site |
 | `not_available` | It can't be read now | Try again; then deco support |
-| `no_telemetry` | The server sent no measurements in 7 days | Create the keys, and `createCMS({ site, privateKey })` |
+| `no_telemetry` | The server sent no measurements in 7 days | Create the keys ([`deco keys create`](./keys.md)), and `createCMS({ site, privateKey })` |
 | `server_metric_missing` | The server sends data, but not its requests | Update `@decocms/blocks`; use `createDecoWorker`, or `register()` of `@decocms/nextjs/instrumentation` |
 | `no_requests` | Nothing in this time | A longer `--range` |
 

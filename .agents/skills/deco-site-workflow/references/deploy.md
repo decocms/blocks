@@ -11,9 +11,9 @@ code. Each of the three can break the others if they go out in the wrong order.
 | `DECO_TOKEN` | the CLI only | **yes** | CI secrets, or your shell. Never in the site's runtime env or in git |
 | `DECO_EDITOR_URL` | the CLI only | no | Unset, except for a local or staging deco Editor |
 | `DECO_ORG` | the CLI only | no | Unset, unless the editor cannot find the site's org |
-| `DECO_STUDIO_URL` | the CLI's login only | no | Unset, except for a local or staging Studio |
+| `DECO_STUDIO_URL` | the CLI's login and `deco keys` | no | Unset, except for a local or staging Studio |
 | `DECO_STUDIO_ORIGIN` | the bindings, at runtime | no | Unset, except to trust a local Studio's origin |
-| the site's private key, passed as `createCMS({ privateKey })` (before 8.38, `token`) | your code | **yes** | A runtime secret (for example a Worker secret). Only for hosted telemetry |
+| the site's private key, passed as `createCMS({ privateKey })` (before 8.38, `token`) | your code | **yes** | A runtime secret (for example a Worker secret). Only for hosted telemetry. [`deco keys create --wrangler`](./keys.md) creates and saves it |
 | the site's public key, passed as `createAnalytics({ publicKey })` | your browser code | no | In the code, or a build variable. Only for browser analytics |
 
 Commerce keys and other upstream credentials are runtime secrets of the deploy platform, read by code
@@ -31,7 +31,7 @@ laptop after `npx decocms auth login` but not in CI.
 | `deco check` (production) | yes (else it checks local `.deco/blocks`) | no |
 | `deco check --revision` | yes | no |
 | `deco pull`, `deco diff` (production) | yes | no |
-| `deco pull --draft`, `deco diff --draft`, `deco check --draft`, `deco push`, `deco publish`, `deco drafts`, `deco releases`, `deco schema push` | yes | yes |
+| `deco pull --draft`, `deco diff --draft`, `deco check --draft`, `deco push`, `deco publish`, `deco drafts`, `deco releases`, `deco telemetry`, `deco keys`, `deco schema push` | yes | yes |
 
 ## The production pipeline
 

@@ -81,6 +81,33 @@ export function stripJsonc(text: string): string {
   return out.join("");
 }
 
+/** The Worker's `name` in the first wrangler file of the folder; `null` when none names it. */
+export function wranglerName(paths: DecoPaths): string | null {
+  for (const file of ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]) {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(paths.root, file), "utf8");
+    } catch {
+      continue;
+    }
+    if (file === "wrangler.toml") {
+      // Before the first table: a `name` in a table is something else's.
+      const top = text.split(/^\s*\[/m)[0]!;
+      const match = /^\s*name\s*=\s*(?:"([^"]*)"|'([^']*)')/m.exec(top);
+      return match?.[1] || match?.[2] || null;
+    }
+    try {
+      const { name } = JSON.parse(stripJsonc(text)) ?? {};
+      return typeof name === "string" && name ? name : null;
+    } catch (error) {
+      throw new CliError(`${file}: invalid JSON: ${(error as Error).message}`, {
+        code: "invalid_config",
+      });
+    }
+  }
+  return null;
+}
+
 /** `vars.DECO_SITE` of a `wrangler.toml`: in its `[vars]` table or a top-level inline `vars = {…}`. */
 export function wranglerTomlVar(text: string, key: string): string | undefined {
   const string = `(?:"((?:[^"\\\\]|\\\\.)*)"|'([^']*)')`;

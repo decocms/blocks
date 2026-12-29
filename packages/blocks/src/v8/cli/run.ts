@@ -6,6 +6,7 @@
  * object, and what a person reads goes to stderr.
  */
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { readSchemaFile, reportCheck } from "./check/index.ts";
 import { content, readSavedBlocks, savedBlocksFromMap, writeContent } from "./content.ts";
 import { consoleReporter, type Reporter, withColor } from "./log.ts";
@@ -22,8 +23,9 @@ import {
   remoteBlocks,
   schemaPush,
 } from "./remote/commands.ts";
-import type { CommandRunner, Env } from "./remote/env.ts";
+import type { CommandRunner, Env, InputRunner } from "./remote/env.ts";
 import type { Fetch } from "./remote/http.ts";
+import { keysCreate, keysList } from "./remote/keys.ts";
 import { checkDraftName, findSite, requireDraftName } from "./remote/local.ts";
 import { telemetry } from "./remote/telemetry.ts";
 import { CliError, decoPaths, EXIT, findDecoRoot, packageVersion, usageError } from "./root.ts";
@@ -31,7 +33,8 @@ import { reportSchema, schema, writeSchema } from "./schema/index.ts";
 import { installSkills } from "./skills.ts";
 import { watchFiles, watchTree } from "./watch.ts";
 
-type FlagKind = "string" | "boolean";
+/** `optional`: `--name` alone, or `--name=value`. */
+type FlagKind = "string" | "boolean" | "optional";
 
 interface CommandSpec {
   usage: string;
@@ -64,6 +67,14 @@ const COMMANDS: Record<string, CommandSpec> = {
     positionals: 3,
   },
   releases: { usage: "deco releases [--cursor=<cursor>]", flags: { cursor: "string" } },
+  keys: {
+    usage:
+      "deco keys\n" +
+      "  deco keys create --wrangler[=<worker>] [--new]\n" +
+      "  deco keys create [--stdout-private] [--new]",
+    flags: { wrangler: "optional", "stdout-private": "boolean", new: "boolean" },
+    positionals: 1,
+  },
   telemetry: {
     usage:
       "deco telemetry [requests | visitors | vitals | events] [--range=1h | 24h | 7d | 30d]\n" +
@@ -116,6 +127,14 @@ Commands:
             draft. Do not pass a URL otherwise: drafts preview on the site's address
             (--reset goes back to it)
   releases  list the published revisions, newest first, 50 a page
+  keys      list the site's public keys, read only.
+            keys create: create the site's two keys, a private one for its server and a public
+            one for its browsers (owners and admins). A key can't be cancelled yet.
+            --wrangler saves the private key as the secret DECO_PRIVATE_KEY of the Worker (its
+            name from the wrangler file, or --wrangler=<worker>) and never prints it: use it in
+            scripts and agents. Without it, a terminal shows the private key once.
+            --stdout-private: stdout is the private key alone, to pipe it on purpose.
+            --new: create another pair when the site has one
   telemetry show the site's data, read only: requests, errors and logs from its server;
             visitors, Web Vitals and events from its browsers (no view: an overview;
             --range, default 24h: requests, errors and logs take 1h, 24h, 7d; visitors and
@@ -143,8 +162,8 @@ wrangler.jsonc, wrangler.json or wrangler.toml (in the folder that contains .dec
 Content API: the deco Editor, DECO_EDITOR_URL (default https://editor.decocms.com), for
 drafts, push, publish, releases, telemetry and schema push; DECO_ORG names the site's org (else the
 editor looks it up). Token: DECO_TOKEN (a Studio API key), else npx decocms auth token
-(the Studio login; DECO_STUDIO_URL, default https://studio.decocms.com, is its --target
-only). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
+(the Studio login; DECO_STUDIO_URL, default https://studio.decocms.com, is its --target,
+and where keys goes). Exit codes: 0 ok, 1 failed, 2 conflict, 3 auth, 4 network,
 5 busy (run again), 64 usage.`;
 
 /** What `deco <command> --help` prints: the command's part of `USAGE`, its usage and the flags every command takes. */
@@ -185,6 +204,10 @@ export function parseFlags(command: string, args: string[]): ParsedFlags {
     if (name === "color" || name === "no-color") throw usageError(`--${name} takes no value`);
     const kind = Object.hasOwn(spec, name) ? spec[name] : undefined;
     if (!kind) throw usageError(`unknown flag --${name}\n${command_.usage}`);
+    if (kind === "optional" && eq === -1) {
+      flags[name] = true;
+      continue;
+    }
     if (kind === "boolean") {
       if (eq !== -1) throw usageError(`--${name} takes no value`);
       flags[name] = true;
@@ -216,7 +239,11 @@ export interface RunOptions {
   fetch?: Fetch;
   /** Runs `npx decocms auth token` (tests replace it). */
   runCommand?: CommandRunner;
-  /** Where `--json` writes its object; defaults to stdout. */
+  /** Runs wrangler, with the private key on its stdin (tests replace it). */
+  runWithInput?: InputRunner;
+  /** Asks a person a yes or no question; absent, asked only when stdin and stdout are terminals (tests set it). */
+  confirm?: (question: string) => Promise<boolean>;
+  /** Where `--json` writes its object, and `keys create` the private key it was asked for; defaults to stdout. */
   stdout?: (text: string) => void;
   /** The terminal's width, for tables; defaults to stdout's when it is a terminal (else nothing is cut). */
   columns?: number;
@@ -261,6 +288,15 @@ const stderrReporter: Reporter = {
   error: (message) => console.error(message),
 };
 
+async function askYesNo(question: string): Promise<boolean> {
+  const terminal = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return /^y(es)?$/i.test((await terminal.question(`${question} [y/N] `)).trim());
+  } finally {
+    terminal.close();
+  }
+}
+
 function stringFlag(flags: ParsedFlags, name: string): string | null {
   const value = flags[name];
   return typeof value === "string" ? value : null;
@@ -302,7 +338,8 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
     return command ? EXIT.ok : EXIT.usage;
   }
   const json = rest.includes("--json");
-  if (json && !options.reporter) reporter = stderrReporter;
+  // Their stdout is the object, or the private key, alone.
+  if ((json || rest.includes("--stdout-private")) && !options.reporter) reporter = stderrReporter;
   let outcome: Outcome;
   try {
     if (!Object.hasOwn(COMMANDS, command))
@@ -440,6 +477,26 @@ async function runCommand(
     }
     case "releases":
       return releases(remote(), { cursor: stringFlag(flags, "cursor") ?? undefined });
+    case "keys": {
+      const wrangler = flags.wrangler;
+      if (positionals.length === 0) {
+        if (wrangler !== undefined || flags["stdout-private"] || flags.new)
+          throw usageError(`these flags go with deco keys create\n${COMMANDS.keys!.usage}`);
+        return keysList(remote());
+      }
+      if (positionals[0] !== "create")
+        throw usageError(`unexpected argument "${positionals[0]}"\n${COMMANDS.keys!.usage}`);
+      const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !options.env.CI;
+      return keysCreate(remote(), {
+        wrangler: wrangler === undefined ? null : wrangler === true ? true : String(wrangler),
+        stdoutPrivate: flags["stdout-private"] === true,
+        json: flags.json === true,
+        another: flags.new === true,
+        confirm: flags.json ? undefined : (options.confirm ?? (terminal ? askYesNo : undefined)),
+        run: options.runWithInput,
+        showPrivate: options.stdout ?? ((text) => process.stdout.write(`${text}\n`)),
+      });
+    }
     case "telemetry":
       return telemetry(remote(), {
         view: positionals[0] ?? null,

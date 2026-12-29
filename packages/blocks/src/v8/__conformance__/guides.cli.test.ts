@@ -776,6 +776,7 @@ export default { real: (input: { zzRealField: string }) => input } satisfies Blo
         "content",
         "diff",
         "drafts",
+        "keys",
         "login",
         "publish",
         "pull",
