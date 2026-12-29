@@ -154,6 +154,27 @@ export function exitCodeForStatus(status: number, code: string | undefined): num
   return EXIT.failed;
 }
 
+/** A non-2xx answer (its JSON, or `null`) as the error the CLI prints. */
+export function answerError(service: string, status: number, json: any): CliError {
+  const code = typeof json?.code === "string" ? json.code : undefined;
+  const exitCode = exitCodeForStatus(status, code);
+  const message =
+    typeof json?.error === "string"
+      ? json.error
+      : typeof json?.error?.message === "string"
+        ? json.error.message
+        : `HTTP ${status}`;
+  const hint =
+    exitCode === EXIT.auth && status === 401
+      ? " (check DECO_TOKEN, or log in again with npx decocms auth login)"
+      : "";
+  return new CliError(`${service} answered ${status}: ${message}${hint}`, {
+    exitCode,
+    code: code ?? (exitCode === EXIT.auth ? "unauthorized" : `http_${status}`),
+    details: { status },
+  });
+}
+
 /** The exit code for a JSON-RPC error of the content protocol. */
 export function exitCodeForRpc(code: number): number {
   if (code === ErrorCode.Conflict) return EXIT.conflict;
@@ -240,23 +261,7 @@ export class Studio {
       json =
         json?.structuredContent ?? (json?.isError ? { error: json?.content?.[0]?.text } : null);
     if (response.status < 200 || response.status > 299) {
-      const code = typeof json?.code === "string" ? json.code : undefined;
-      const exitCode = exitCodeForStatus(response.status, code);
-      const message =
-        typeof json?.error === "string"
-          ? json.error
-          : typeof json?.error?.message === "string"
-            ? json.error.message
-            : `HTTP ${response.status}`;
-      const hint =
-        exitCode === EXIT.auth && response.status === 401
-          ? " (check DECO_TOKEN, or log in again with npx decocms auth login)"
-          : "";
-      throw new CliError(`${service} answered ${response.status}: ${message}${hint}`, {
-        exitCode,
-        code: code ?? (exitCode === EXIT.auth ? "unauthorized" : `http_${response.status}`),
-        details: { status: response.status },
-      });
+      throw answerError(service, response.status, json);
     }
     return { status: response.status, json, service };
   }

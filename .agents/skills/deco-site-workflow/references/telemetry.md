@@ -1,0 +1,47 @@
+# `deco telemetry`: a site's data in the terminal
+
+Reads the site's data from the deco Editor (`GET <DECO_EDITOR_URL>/api/cli/v1/<org>/<site>/data/…`), the
+same numbers as its Monitoring screens. It only reads. The site, the organization and the login are those
+of the other remote commands (`DECO_SITE`, `DECO_ORG`, `DECO_TOKEN`; see
+[cli-reference.md](./cli-reference.md)).
+
+| Command | Shows | `--range` (default `24h`) |
+|---|---|---|
+| `deco telemetry` | Overview: requests, visits, Web Vitals | `24h`, `7d` |
+| `deco telemetry requests` | Requests, 5xx, p50 and p95, cache hits, against the period before; then per route | `1h`, `24h`, `7d` |
+| `deco telemetry errors` | The server's errors, grouped | `1h`, `24h`, `7d` |
+| `deco telemetry errors --browser` | The browsers' errors, grouped | also `30d` |
+| `deco telemetry logs` | The server's logs, newest first, 100 a page. `--level=error,warn`, `--search=<text or trace id>`, `--cursor=<cursor>` | `1h`, `24h`, `7d` |
+| `deco telemetry visitors` | Visits; top pages, sources, countries, devices | `24h`, `7d`, `30d` |
+| `deco telemetry vitals` | LCP, INP, CLS, TTFB, FCP at the 75th percentile; then per page | `1h`, `24h`, `7d`, `30d` |
+| `deco telemetry events` | The site's own events (`analytics.track`), then the automatic ones | `24h`, `7d`, `30d` |
+
+Visits and events count whole UTC days: `24h` is today so far. Each heading prints the time it covers.
+Numbers can be one minute old.
+
+On a terminal, long text is cut and some columns are hidden when it is narrow; a pipe gets everything.
+Tables show the first rows only; `--json` has all of them.
+
+## `--json`
+
+`{ "ok": true, "site", "view", "range", "answers": { … } }`. Each entry of `answers` is the editor's answer:
+`{ "available", "window", "data", "reason"? }` (`logs`: `{ "total", "events", "nextCursor", … }`).
+
+```bash
+deco telemetry requests --range=1h --json | jq '.answers.summary.data.current.errorRate'
+```
+
+Missing data is not a failure (exit 0): check `available` and `reason` before you read `data`.
+
+| `reason` | Means | Do |
+|---|---|---|
+| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Create the keys in the editor's Settings, Site data, and call `createAnalytics({ publicKey })` |
+| `not_configured` | This deco Editor can't read browser data yet | Nothing in the site |
+| `not_available` | It can't be read now | Try again; then deco support |
+| `no_telemetry` | The server sent no measurements in 7 days | Create the keys, and `createCMS({ site, privateKey })` |
+| `server_metric_missing` | The server sends data, but not its requests | Update `@decocms/blocks`; use `createDecoWorker`, or `register()` of `@decocms/nextjs/instrumentation` |
+| `no_requests` | Nothing in this time | A longer `--range` |
+
+A failed read is a failure, with the CLI's usual exit codes (3 auth, 4 network or a 5xx, 5 busy).
+`telemetry_unsupported`: that deco Editor is older than this command.
+Logs can hold what the site's code wrote: don't paste them in public places.
