@@ -12,7 +12,7 @@ import { blockVersion } from "../../../protocol/canonical";
 import { blockFileName, serializeBlock } from "../../../protocol/keys";
 import { TOMBSTONE_VERSION } from "../../../protocol/storage";
 import { packBatches } from "../remote/commands";
-import { commandFor } from "../remote/env";
+import { commandFor, runCommand } from "../remote/env";
 import { applyRequestBody, Delivery, exitCodeForStatus, layer } from "../remote/http";
 import { resolveSite, stripJsonc, wranglerTomlVar } from "../remote/local";
 import { decoPaths } from "../root";
@@ -48,7 +48,7 @@ async function deco(
     stdout: (text) => json.push(text),
     runCommand: async () => {
       if (extra.login) return `${TOKEN}\n`;
-      throw new Error("no Studio CLI here");
+      throw Object.assign(new Error("exit 1"), { stderr: "Not logged in." });
     },
   });
   return {
@@ -898,13 +898,61 @@ describe("deco schema push and the token", () => {
     });
     expect(code).toBe(0);
     expect(calls).toEqual([["npx", "decocms", "auth", "token", `--target=${studio.studioUrl}`]]);
-    const empty = await runCli(["drafts", "list"], {
-      cwd: fixture.root,
-      reporter: recorder(),
-      env: { DECO_STUDIO_URL: studio.studioUrl, DECO_EDITOR_URL: studio.editorUrl },
-      runCommand: async () => "  \n",
+  });
+
+  it("tells no login apart from a decocms CLI that npx could not run", async () => {
+    const run = async (runCommand: () => Promise<string>) => {
+      const stdout: string[] = [];
+      const code = await runCli(["drafts", "list", "--json"], {
+        cwd: fixture.root,
+        reporter: recorder(),
+        stdout: (text) => stdout.push(text),
+        env: { DECO_STUDIO_URL: studio.studioUrl, DECO_EDITOR_URL: studio.editorUrl },
+        runCommand,
+      });
+      return { code, error: JSON.parse(stdout[0]!).error };
+    };
+    const fails = (error: object) =>
+      run(() => Promise.reject(Object.assign(new Error("x"), error)));
+
+    for (const stderr of [
+      "Not logged in. Run `decocms auth login --target https://studio.test` to authenticate.\n",
+      "npm warn exec installing\nSession expired. Run `decocms auth login` to authenticate.\n",
+    ]) {
+      const { code, error } = await fails({ code: 1, stderr });
+      expect([code, error.code]).toEqual([3, "not_logged_in"]);
+      expect(error.message).toContain("npx decocms auth login --target=");
+    }
+
+    const e404 =
+      "npm error code E404\nnpm error 404 Not Found - GET https://registry.test/decocms.tgz - Not found\n";
+    for (const [failure, why] of [
+      [{ code: 1, stderr: e404 }, "npm error E404"],
+      [{ code: 1, stderr: "npm ERR! code ENOTFOUND\nnpm ERR! network\n" }, "npm error ENOTFOUND"],
+      [{ code: "ENOENT" }, "npx was not found"],
+      [{ code: null, killed: true, stderr: "" }, "it did not end in time"],
+      [{ code: 7, stderr: "secret text" }, "exit code 7"],
+      [{}, "npx failed"],
+    ] as const) {
+      const { code, error } = await fails(failure);
+      expect([code, error]).toEqual([
+        4,
+        {
+          code: "auth_cli_failed",
+          message: `could not run the decocms CLI, so your login could not be read: ${why}; try again in a few minutes, or set DECO_TOKEN`,
+        },
+      ]);
+    }
+    const empty = await run(async () => "  \n");
+    expect([empty.code, empty.error.code]).toEqual([4, "auth_cli_failed"]);
+  });
+
+  it("the command runner rejects with what the command wrote to stderr", async () => {
+    const script = 'console.error("npm error code E404"); process.exit(1)';
+    await expect(runCommand(process.execPath, ["-e", script])).rejects.toMatchObject({
+      code: 1,
+      stderr: "npm error code E404\n",
     });
-    expect(empty).toBe(3);
   });
 });
 

@@ -194,7 +194,7 @@ async function deco(
     stdout: (text) => stdout.push(text),
     runCommand: async () => {
       if (extra.run !== undefined) return extra.run;
-      throw new Error("no Studio CLI here");
+      throw Object.assign(new Error("exit 1"), { stderr: "Not logged in." });
     },
     fetch: async (input, init) => {
       const url = new URL(String(input));

@@ -564,7 +564,7 @@ describe("deco keys create: Studio's refusals", () => {
       cwd: fixture.root,
       reporter: out,
       env: {},
-      runCommand: () => Promise.reject(new Error("x")),
+      runCommand: () => Promise.reject(Object.assign(new Error("x"), { stderr: "Not logged in." })),
     });
     expect(code).toBe(3);
     expect(out.text()).toContain("npx decocms auth login");

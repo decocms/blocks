@@ -55,7 +55,7 @@ export function loginCommand(env: Env): string {
 
 /**
  * Runs a command and resolves with its stdout; rejects when it can't start or
- * exits non-zero. Tests replace it.
+ * exits non-zero, with the error of `execFile` and the command's `stderr`. Tests replace it.
  */
 export type CommandRunner = (file: string, args: string[]) => Promise<string>;
 
@@ -72,7 +72,8 @@ export const runCommand: CommandRunner = (file, args) =>
         windowsHide: true,
         shell: command.shell,
       },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      (error, stdout, stderr) =>
+        error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
     );
   });
 
@@ -140,7 +141,8 @@ function quoteWindowsArg(arg: string): string {
 /**
  * The bearer token: `DECO_TOKEN` when set, else the trimmed stdout of
  * `npx decocms auth token --target=<DECO_STUDIO_URL>`, which refreshes and
- * saves the Studio CLI session. No token is exit 3.
+ * saves the Studio CLI session. No session is exit 3; an `npx` that could not
+ * run that CLI says nothing about the login, and is exit 4.
  */
 export async function resolveToken(env: Env, run: CommandRunner = runCommand): Promise<string> {
   const fromEnv = env.DECO_TOKEN?.trim();
@@ -149,11 +151,14 @@ export async function resolveToken(env: Env, run: CommandRunner = runCommand): P
   let out: string;
   try {
     out = await run("npx", ["decocms", "auth", "token", `--target=${target}`]);
-  } catch {
-    throw notLoggedIn(env);
+  } catch (error) {
+    // The decocms CLI's own words for no session, or one that ended: each names its login command.
+    const { stderr } = error as { stderr?: unknown };
+    if (/not logged in|auth login/i.test(String(stderr ?? ""))) throw notLoggedIn(env);
+    throw authCliFailed(whyNpxFailed(error));
   }
   const token = out.trim();
-  if (!token) throw notLoggedIn(env);
+  if (!token) throw authCliFailed("it wrote nothing");
   return checkToken(token, "npx decocms auth token");
 }
 
@@ -166,6 +171,24 @@ function checkToken(token: string, from: string): string {
       exitCode: EXIT.auth,
       code: "invalid_token",
     },
+  );
+}
+
+/** npm's error code, or what else is known; no other text of the command is repeated. */
+function whyNpxFailed(error: unknown): string {
+  const { code, killed, stderr } = error as { code?: unknown; killed?: boolean; stderr?: unknown };
+  // npm before 10 writes "npm ERR!".
+  const npm = /^npm (?:error|ERR!) code ([A-Z][A-Z0-9_]*)\s*$/m.exec(String(stderr ?? ""))?.[1];
+  if (npm) return `npm error ${npm}`;
+  if (killed) return "it did not end in time";
+  if (code === "ENOENT") return "npx was not found";
+  return typeof code === "number" ? `exit code ${code}` : "npx failed";
+}
+
+function authCliFailed(why: string): CliError {
+  return new CliError(
+    `could not run the decocms CLI, so your login could not be read: ${why}; try again in a few minutes, or set DECO_TOKEN`,
+    { exitCode: EXIT.network, code: "auth_cli_failed" },
   );
 }
 
