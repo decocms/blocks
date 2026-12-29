@@ -215,9 +215,10 @@ async function deco(
 
 const reads = () =>
   requests.map((r) => `${r.url.pathname.replace(DATA, "")}${r.url.search}`).sort();
-const unavailable = (reason: string) => {
+const unavailable = (reason: string, detail?: string) => {
   for (const key of Object.keys(data))
-    if (key.startsWith("visitors?")) data[key] = { available: false, reason, source: "analytics" };
+    if (key.startsWith("visitors?"))
+      data[key] = { available: false, reason, detail, source: "analytics" };
 };
 
 describe("deco telemetry: the views", () => {
@@ -319,6 +320,37 @@ describe("deco telemetry: missing data", () => {
       ok: true,
       answers: { summary: { available: false, reason: "not_connected" } },
     });
+  });
+
+  it("not connected says what to do for each detail, and the general text for one it does not know", async () => {
+    const text = async (
+      detail?: string,
+      login?: { env: { DECO_TOKEN: undefined }; run: string },
+    ) => {
+      unavailable("not_connected", detail);
+      const r = await deco(["visitors"], login);
+      expect(r.code).toBe(0);
+      return r.text;
+    };
+    const today = await text();
+    expect(today).toContain("Settings, Site data");
+    expect(await text("new_detail")).toBe(today);
+
+    for (const detail of ["unproven", "in_doubt"])
+      expect(await text(detail)).toContain("ask deco support to confirm that store belongs");
+
+    const denied = await text("no_permission");
+    expect(denied).toContain("DECO_TOKEN has no access to the analytics of store");
+    expect(denied).toContain("npx decocms auth login");
+    expect(denied).toContain("ask an owner or admin of the organization for access");
+    const login = await text("no_permission", { env: { DECO_TOKEN: undefined }, run: TOKEN });
+    expect(login).toContain("your deco Studio login has no access to the analytics of store");
+    expect(login).not.toContain("DECO_TOKEN");
+    const app = await text("app_token");
+    expect(app).toContain("remove DECO_TOKEN and use your Studio login (npx decocms auth login");
+    const off = await text("unknown_app");
+    expect(off).toContain("nothing to change in the site");
+    for (const t of [denied, login, app, off]) expect(t).not.toContain("deco support");
   });
 
   it("not available is another text, in every browser view", async () => {
