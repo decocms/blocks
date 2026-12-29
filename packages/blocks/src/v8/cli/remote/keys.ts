@@ -7,6 +7,8 @@
  * never in an argument, an environment variable, a file, a message, an error or the `--json` result. Everything that
  * can be checked is checked before the pair exists.
  */
+import fs from "node:fs";
+import path from "node:path";
 import { siteKeyClaims, siteKeyKind } from "../../siteKey.ts";
 import { CliError, EXIT, packageVersion, usageError } from "../root.ts";
 import { cleanText } from "../table.ts";
@@ -21,7 +23,7 @@ import {
   studioUrl,
 } from "./env.ts";
 import { exitCodeForStatus, networkError } from "./http.ts";
-import { resolveSite, wranglerName } from "./local.ts";
+import { dotenvValue, resolveSite, wranglerWorkers } from "./local.ts";
 
 const TIMEOUT_MS = 30_000;
 const SECRET = "DECO_PRIVATE_KEY";
@@ -55,6 +57,17 @@ interface PublicKey {
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The refusals known to come before the pair is created. */
+const REFUSED = new Set([
+  "key_pairs_disabled",
+  "hosted_delivery_unconfigured",
+  "analytics_site_unproven",
+  "analytics_site_unavailable",
+  "site_not_found",
+  "feature_not_in_plan",
+  "org_blocked",
+]);
+
 /** One request to Studio. Only a refusal's `code` is read: no other text of an answer is ever printed. */
 async function studio(
   ctx: RemoteContext,
@@ -65,6 +78,11 @@ async function studio(
 ): Promise<unknown> {
   const what = `deco Studio (${studioUrl(ctx.env)})`;
   const creating = method === "POST";
+  const unknown = (did: string) =>
+    new CliError(
+      `${what} ${did}, so the keys may exist, and nobody has the private one. See deco keys; then run this again, with --new if there is a new pair`,
+      { exitCode: EXIT.network, code: "keys_unknown" },
+    );
   let status: number;
   let body: unknown = null;
   try {
@@ -88,16 +106,19 @@ async function studio(
     } catch {}
   } catch (error) {
     if (!creating) throw networkError(what, error);
-    throw new CliError(
-      `${what} did not answer, so the keys may exist, and nobody has the private one. See deco keys; then run this again, with --new if there is a new pair`,
-      { exitCode: EXIT.network, code: "keys_unknown" },
-    );
+    throw unknown("did not answer");
   }
-  if (status === 200) return body;
+  if (status === 200) {
+    if (creating && !isRecord(body)) throw unknown("sent an answer that can't be read");
+    return body;
+  }
   const code =
     isRecord(body) && typeof body.code === "string" && /^[a-z_]{1,60}$/.test(body.code)
       ? body.code
       : undefined;
+  // A 4xx is a refusal; anything else may have happened after the pair was created.
+  if (creating && !(status >= 400 && status < 500) && !REFUSED.has(code ?? ""))
+    throw unknown(`answered ${status}`);
   throw refusal(ctx, site, status, code);
 }
 
@@ -189,18 +210,8 @@ function isoTime(seconds: unknown): string {
 // wrangler
 // ---------------------------------------------------------------------------
 
-/**
- * What wrangler said, for an error. With `secret`, nothing at all if any part of the secret is in it, also broken over
- * lines or framed.
- */
-function wranglerSaid(result: CommandResult, secret?: string): string {
-  if (secret !== undefined) {
-    const letters = (text: string) => text.replace(/[^\w-]/g, "");
-    const said = letters(result.output);
-    const key = letters(secret);
-    for (let i = 0; i + 12 <= key.length; i++)
-      if (said.includes(key.slice(i, i + 12))) return "its message had the key, so it is not shown";
-  }
+/** What wrangler said, for an error: only before there is a key. */
+function wranglerSaid(result: CommandResult): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: wrangler's colours
   const text = cleanText(result.output.replace(/\u001b\[[\d;]*m/g, ""))
     .replace(/🪵.*$/u, "")
@@ -208,16 +219,98 @@ function wranglerSaid(result: CommandResult, secret?: string): string {
   return text.length > 400 ? `${text.slice(0, 400)}…` : text || `exit code ${result.code}`;
 }
 
-function wranglerFor(ctx: RemoteContext, run: InputRunner = runWithInput) {
+const CLOUDFLARE_ERRORS: Record<string, string> = {
+  "10000": "Cloudflare did not accept wrangler's login",
+  "10007": "Cloudflare has no such Worker",
+  "10215": "the Worker's newest version isn't deployed",
+};
+
+/** Why saving failed, in our words: wrangler had the key, so none of its text is repeated, only an error number. */
+function whyNotSaved(result: CommandResult): string {
+  if (result.code === null) return "wrangler did not start, or did not end in time";
+  const number = /\[code: (\d{3,6})\]/.exec(result.output)?.[1];
+  if (!number) return `wrangler ended with exit code ${result.code}`;
+  const known = CLOUDFLARE_ERRORS[number];
+  return `Cloudflare's error ${number}${known ? `, ${known}` : ""}`;
+}
+
+/** The Worker that gets the secret, and how wrangler must be called so that it goes to that Worker's account. */
+interface Target {
+  worker: string;
+  /** For every call: the wrangler file that was read here, so that wrangler reads no other. */
+  args: string[];
+  /** `CLOUDFLARE_ENV`: the section of the file whose account it is. */
+  env: string | undefined;
+}
+
+/**
+ * Which Worker: the one asked for, or the wrangler file's when it can be only one. With environments, or
+ * `CLOUDFLARE_ENV`, there are more, and the key must not go to a wrong one: it asks.
+ */
+function chooseWorker(ctx: RemoteContext, asked: string | true): Target {
+  const config = wranglerWorkers(ctx.paths);
+  const workers = config?.workers ?? [];
+  if (asked === true) {
+    const names = [...new Set(workers.flatMap((w) => w.name ?? []))];
+    const chosen = cloudflareEnv(ctx);
+    if (workers.length > 1 || chosen)
+      throw usageError(
+        `${workers.length > 1 ? "the wrangler file has more than one environment" : `CLOUDFLARE_ENV is ${chosen}`}, so say which Worker gets the key: --wrangler=<worker>. ` +
+          `${names.length > 0 ? `The file's Workers: ${names.join(", ")}. ` : ""}No key was created`,
+      );
+    if (names.length === 0)
+      throw usageError(
+        `no Worker name in ${ctx.paths.root}'s wrangler file: use --wrangler=<worker>`,
+      );
+  }
+  const worker = asked === true ? workers[0]!.name! : asked;
+  if (!WORKER_RE.test(worker)) throw usageError(`"${worker}" isn't a Worker's name`);
+  // A name the file doesn't have could be in any of its accounts.
+  const named = workers.filter((w) => w.name === worker);
+  const places = named.length > 0 ? named : workers;
+  if (new Set(places.map((w) => w.account)).size > 1)
+    throw usageError(
+      `the wrangler file has more than one account_id, and it doesn't say which one has the Worker ${worker}. Give each environment its own name there, and use one of those names. No key was created`,
+    );
+  const env = places[0]?.env ?? undefined;
+  return {
+    worker,
+    args: [
+      "--name",
+      worker,
+      ...(config ? ["--config", config.file] : []),
+      // The top level, whatever CLOUDFLARE_ENV a .env file has. A section is chosen with the variable, because --env
+      // would also change the name.
+      ...(env === undefined ? ["--env="] : []),
+    ],
+    env,
+  };
+}
+
+/** `CLOUDFLARE_ENV` as wrangler finds it: the environment, else its `.env` files. */
+function cloudflareEnv(ctx: RemoteContext): string | undefined {
+  let value: string | undefined;
+  for (const file of [".env", ".env.local"])
+    try {
+      const text = fs.readFileSync(path.join(ctx.paths.root, file), "utf8");
+      value = dotenvValue(text, "CLOUDFLARE_ENV") ?? value;
+    } catch {}
+  return ctx.env.CLOUDFLARE_ENV || value || undefined;
+}
+
+function wranglerFor(ctx: RemoteContext, target: Target, run: InputRunner = runWithInput) {
   return (args: string[], input = "") =>
-    // From the site's folder, for its wrangler version and its Cloudflare account.
-    run("npx", ["--yes", "wrangler", ...args], {
+    // From the site's folder, for its own wrangler. Never one that npx downloads now: it would get the key.
+    run("npx", ["--no-install", "wrangler", ...args, ...target.args], {
       cwd: ctx.paths.root,
       input,
-      // wrangler keeps a log file: never with the body of a request.
       env: {
         ...ctx.env,
         DECO_TOKEN: undefined,
+        CLOUDFLARE_ENV: target.env,
+        // Its answers are read, so they must be printed.
+        WRANGLER_LOG: "log",
+        // wrangler keeps a log file: never with the body of a request.
         WRANGLER_LOG_SANITIZE: "true",
         WRANGLER_WRITE_LOGS: "false",
       },
@@ -241,20 +334,33 @@ const parsed = (result: CommandResult): any => {
 async function checkWrangler(
   wrangler: ReturnType<typeof wranglerFor>,
   worker: string,
+  reporter: RemoteContext["reporter"],
 ): Promise<boolean> {
-  const list = await wrangler(["secret", "list", "--name", worker]);
+  const list = await wrangler(["secret", "list"]);
+  // npx's words when it would have to download it, and its own absence.
+  if (list.code === null || /npx canceled|not found: wrangler/i.test(list.output))
+    throw new CliError(
+      `wrangler isn't installed in the site, so no key was created. Install it (npm install --save-dev wrangler, or your package manager's command), then run this again. npx: ${wranglerSaid(list)}`,
+      { code: "wrangler_missing" },
+    );
   if (list.code !== 0)
     throw new CliError(
       `wrangler can't read the secrets of the Worker ${worker}, so no key was created. Check that wrangler is logged in (npx wrangler login, or CLOUDFLARE_API_TOKEN) and that the Worker exists (deploy it once), or name another with --wrangler=<worker>. wrangler: ${wranglerSaid(list)}`,
       { code: "wrangler_failed" },
     );
+  const secrets = parsed(list);
+  // Not "it has no secret": there may be one, and saving would replace it.
+  if (!Array.isArray(secrets) || !secrets.every((s) => typeof s?.name === "string"))
+    throw new CliError(
+      `wrangler's list of the secrets of the Worker ${worker} can't be read, so no key was created. Update wrangler, then run this again`,
+      { code: "wrangler_failed" },
+    );
   const [status, versions] = (
     await Promise.all([
-      wrangler(["deployments", "status", "--json", "--name", worker]),
-      wrangler(["versions", "list", "--json", "--name", worker]),
+      wrangler(["deployments", "status", "--json"]),
+      wrangler(["versions", "list", "--json"]),
     ])
   ).map(parsed);
-  // Only when both answers are understood: else saving says it.
   if (Array.isArray(status?.versions) && Array.isArray(versions) && versions.length > 0) {
     const newest = versions.reduce((a, b) => (Number(b?.number) > Number(a?.number) ? b : a));
     const live = status.versions.find((v: any) => v?.version_id === newest?.id);
@@ -263,9 +369,11 @@ async function checkWrangler(
         `the newest version of the Worker ${worker} isn't fully deployed (a preview build, for example), and Cloudflare refuses a new secret then. No key was created. Deploy the Worker, then run this again`,
         { code: "worker_not_deployed" },
       );
-  }
-  const secrets = parsed(list);
-  return Array.isArray(secrets) && secrets.some((s) => s?.name === SECRET);
+  } else
+    reporter.warn(
+      `could not check that the newest version of the Worker ${worker} is deployed; if it isn't, saving the key will fail`,
+    );
+  return secrets.some((s) => s.name === SECRET);
 }
 
 // ---------------------------------------------------------------------------
@@ -297,19 +405,11 @@ export async function keysCreate(ctx: RemoteContext, options: KeysCreateOptions)
     throw usageError("--stdout-private can't be combined with --wrangler or --json");
   if (options.wrangler === null && !options.stdoutPrivate && !confirm)
     throw usageError(
-      "this is not an interactive terminal, so the private key would stay in a log. No key was created. " +
+      "no person is at this terminal, so the private key would stay in a log. No key was created. " +
         "Use --wrangler to save it as a Worker's secret, or --stdout-private to pipe it on purpose",
     );
   const { site } = resolveSite(ctx.paths, ctx.env);
-  let worker: string | null = null;
-  if (options.wrangler !== null) {
-    worker = options.wrangler === true ? wranglerName(ctx.paths) : options.wrangler;
-    if (worker === null)
-      throw usageError(
-        `no Worker name in ${ctx.paths.root}'s wrangler file: use --wrangler=<worker>`,
-      );
-    if (!WORKER_RE.test(worker)) throw usageError(`"${worker}" isn't a Worker's name`);
-  }
+  const target = options.wrangler === null ? null : chooseWorker(ctx, options.wrangler);
   const token = await resolveToken(ctx.env, ctx.runCommand);
   const existing = await readKeys(ctx, site, token);
   if (existing.keys.length > 0 && !options.another)
@@ -318,10 +418,10 @@ export async function keysCreate(ctx: RemoteContext, options: KeysCreateOptions)
         "If its private key is lost, --new creates another pair; the old one keeps working, because a key can't be cancelled yet",
       { code: "keys_exist" },
     );
-  const wrangler = wranglerFor(ctx, options.run);
-  if (worker !== null && (await checkWrangler(wrangler, worker)) && !options.another)
+  const wrangler = target && wranglerFor(ctx, target, options.run);
+  if (wrangler && (await checkWrangler(wrangler, target.worker, reporter)) && !options.another)
     throw new CliError(
-      `the Worker ${worker} has the secret ${SECRET} already. No key was created. --new creates a pair and replaces it`,
+      `the Worker ${target.worker} has the secret ${SECRET} already. No key was created. --new creates a pair and replaces it`,
       { code: "secret_exists" },
     );
 
@@ -335,7 +435,7 @@ export async function keysCreate(ctx: RemoteContext, options: KeysCreateOptions)
   // Never the wrong way round: one is a secret and the other goes in the page.
   if (!isPair)
     throw new CliError(
-      "deco Studio's answer was not the site's two keys, so nothing was saved or shown. Tell deco support",
+      "deco Studio's answer was not the site's two keys, so nothing was saved or shown. A pair may exist (see deco keys). Tell deco support",
       { code: "bad_answer" },
     );
   const privateKey: string = pair.privateKey;
@@ -343,13 +443,15 @@ export async function keysCreate(ctx: RemoteContext, options: KeysCreateOptions)
   const createdAt = isoTime(siteKeyClaims(publicKey)?.iat);
   const result = { site, publicKey, createdAt };
 
-  if (worker !== null) {
+  if (wrangler) {
+    const { worker } = target;
     let saved: CommandResult | null = null;
     for (let i = 0; i < SAVE_ATTEMPTS && saved?.code !== 0; i++)
-      saved = await wrangler(["secret", "put", SECRET, "--name", worker], privateKey);
+      saved = await wrangler(["secret", "put", SECRET], privateKey);
     if (saved?.code !== 0) {
-      const why = `the keys were created, but wrangler could not save the private one in the Worker ${worker} (${SAVE_ATTEMPTS} attempts): ${wranglerSaid(saved!, privateKey)}`;
-      reporter.error(why);
+      reporter.error(
+        `the keys were created, but wrangler could not save the private one in the Worker ${worker} (${SAVE_ATTEMPTS} attempts): ${whyNotSaved(saved!)}`,
+      );
       const shown =
         confirm !== undefined &&
         (await confirm("Show the private key here, once, so that you can save it yourself?"));

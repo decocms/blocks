@@ -5,9 +5,10 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CommandResult, runWithInput } from "../remote/env";
-import { runCli } from "../run";
+import { askYesNo, runCli } from "../run";
 import { createFixture, type Fixture, recorder } from "./fixture";
 
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -83,7 +84,7 @@ async function deco(
             return extra.answer!;
           },
     runWithInput: async (file, args, options) => {
-      expect([file, ...args.slice(0, 2)]).toEqual(["npx", "--yes", "wrangler"]);
+      expect([file, ...args.slice(0, 2)]).toEqual(["npx", "--no-install", "wrangler"]);
       runs.push({ args, input: options.input, cwd: options.cwd, env: options.env });
       return {
         code: 0,
@@ -120,6 +121,11 @@ async function deco(
 }
 const created = () => requests.filter((r) => r.startsWith("POST")).length;
 const puts = () => runs.filter((r) => r.args.includes("put"));
+/** The Worker of the last `secret put`. */
+const worker = () => {
+  const { args } = puts().at(-1)!;
+  return args[args.indexOf("--name") + 1];
+};
 
 describe("deco keys", () => {
   it("lists the public keys, the newest first, and only reads", async () => {
@@ -172,16 +178,19 @@ describe("deco keys create --wrangler", () => {
       worker: "store-worker",
       secret: "DECO_PRIVATE_KEY",
     });
+    const to = `--name store-worker --config ${path.join(fixture.root, "wrangler.jsonc")} --env=`;
     expect(runs.map((x) => x.args.slice(2).join(" "))).toEqual([
-      "secret list --name store-worker",
-      "deployments status --json --name store-worker",
-      "versions list --json --name store-worker",
-      "secret put DECO_PRIVATE_KEY --name store-worker",
+      `secret list ${to}`,
+      `deployments status --json ${to}`,
+      `versions list --json ${to}`,
+      `secret put DECO_PRIVATE_KEY ${to}`,
     ]);
     expect(puts()[0]!.input).toBe(PRIVATE);
     expect(puts()[0]!.cwd).toBe(fixture.root);
     expect(puts()[0]!.env).toMatchObject({
       DECO_TOKEN: undefined,
+      CLOUDFLARE_ENV: undefined,
+      WRANGLER_LOG: "log",
       WRANGLER_LOG_SANITIZE: "true",
       WRANGLER_WRITE_LOGS: "false",
     });
@@ -202,26 +211,132 @@ describe("deco keys create --wrangler", () => {
 
   it("takes the Worker's name from the flag, or from wrangler.toml", async () => {
     await deco(["create", "--wrangler=other"]);
-    expect(puts()[0]!.args.at(-1)).toBe("other");
+    expect(worker()).toBe("other");
     fs.rmSync(path.join(fixture.root, "wrangler.jsonc"));
     const none = await deco(["create", "--wrangler"]);
     expect([none.code, created()]).toEqual([64, 1]);
     fixture.write("wrangler.toml", "# x\nname = 'toml-worker'\n[[kv_namespaces]]\nname = 'no'\n");
     await deco(["create", "--wrangler"]);
-    expect(puts().at(-1)!.args.at(-1)).toBe("toml-worker");
+    expect(worker()).toBe("toml-worker");
+    // wrangler reads wrangler.json before the others.
+    fixture.write("wrangler.json", '{ "name": "json-worker" }');
+    fixture.write("wrangler.jsonc", '{ "name": "jsonc-worker" }');
+    await deco(["create", "--wrangler"]);
+    expect(worker()).toBe("json-worker");
+    expect(puts().at(-1)!.args).toContain(path.join(fixture.root, "wrangler.json"));
   });
 
-  it("creates nothing when wrangler does not run, is not logged in, or the newest version isn't deployed", async () => {
+  const JSON_ENVS = `{ "name": "shop", "account_id": "a1", "env": {
+    "staging": {}, "prod": { "name": "shop-live", "account_id": "a2" } } }`;
+  const TOML_ENVS = `name = "shop"
+account_id = "a1"
+[env.staging.vars]
+name = "no"
+[env."prod"] # live
+name = "shop-live"
+account_id = 'a2'
+[[env.prod.kv_namespaces]]
+name = "no"
+`;
+  it.each([
+    ["wrangler.jsonc", JSON_ENVS],
+    ["wrangler.toml", TOML_ENVS],
+  ])("with environments in %s it asks which Worker, and uses that one's account", async (file, text) => {
+    fs.rmSync(path.join(fixture.root, "wrangler.jsonc"));
+    fixture.write(file, text);
+    for (const env of [{}, { CLOUDFLARE_ENV: "prod" }]) {
+      const r = await deco(["create", "--wrangler"], { env });
+      expect(r.code).toBe(64);
+      expect(r.text).toContain("shop, shop-staging, shop-live");
+    }
+    // Two accounts, and the file doesn't say which one has it.
+    const other = await deco(["create", "--wrangler=other"]);
+    expect(other.code).toBe(64);
+    expect(other.text).toContain("more than one account_id");
+    expect([requests, runs]).toEqual([[], []]);
+
+    // Whatever CLOUDFLARE_ENV says, wrangler reads the section of the Worker that was named.
+    for (const [name, env, top] of [
+      ["shop-live", "prod", false],
+      ["shop-staging", "staging", false],
+      ["shop", undefined, true],
+    ] as const) {
+      runs = [];
+      const r = await deco(["create", `--wrangler=${name}`], { env: { CLOUDFLARE_ENV: "x" } });
+      expect(r.code).toBe(0);
+      expect(runs).toHaveLength(4);
+      for (const run of runs) {
+        expect(run.args[run.args.indexOf("--name") + 1]).toBe(name);
+        expect(run.env).toHaveProperty("CLOUDFLARE_ENV", env);
+        expect(run.args.includes("--env=")).toBe(top);
+      }
+    }
+  });
+
+  it("stops when one name is in two accounts, and takes any name when there is one account", async () => {
+    fixture.write(
+      "wrangler.jsonc",
+      '{ "name": "shop", "env": { "b": { "name": "shop", "account_id": "a2" } } }',
+    );
+    expect((await deco(["create", "--wrangler=shop"])).code).toBe(64);
+    fixture.write("wrangler.jsonc", '{ "name": "shop", "account_id": "a1", "env": { "b": {} } }');
+    expect((await deco(["create", "--wrangler=other"])).code).toBe(0);
+    expect(created()).toBe(1);
+  });
+
+  it("CLOUDFLARE_ENV without environments in the file also asks, from .env too", async () => {
+    const r = await deco(["create", "--wrangler"], { env: { CLOUDFLARE_ENV: "prod" } });
+    expect(r.code).toBe(64);
+    expect(r.text).toContain("CLOUDFLARE_ENV is prod");
+    fixture.write(".env", "DECO_SITE=store\nCLOUDFLARE_ENV=prod\n");
+    expect((await deco(["create", "--wrangler"])).code).toBe(64);
+    expect(requests).toEqual([]);
+  });
+
+  it("stops at an env of wrangler.toml that it can't read", async () => {
+    fs.rmSync(path.join(fixture.root, "wrangler.jsonc"));
+    for (const env of [
+      'env = { prod = { name = "p" } }',
+      'env.prod.name = "p"',
+      "[env]\nprod = {}",
+    ]) {
+      fixture.write("wrangler.toml", `name = "shop"\n${env}\n`);
+      const r = await deco(["create", "--wrangler=shop", "--json"]);
+      expect([env, r.json.error.code]).toEqual([env, "invalid_config"]);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("creates nothing when the list of secrets can't be read: the Worker may have one", async () => {
     const ready = wrangler;
-    wrangler = () => ({ code: null, output: "spawn npx ENOENT" });
-    let r = await deco(["create", "--wrangler", "--json"]);
-    expect([r.code, r.json.error.code]).toEqual([1, "wrangler_failed"]);
-    expect(r.text).toContain("ENOENT");
+    for (const stdout of ["", "Using x\n[]", '{"error":1}', '["DECO_PRIVATE_KEY"]']) {
+      wrangler = (c) => (c === "secret list" ? { stdout } : ready(c, ""));
+      const r = await deco(["create", "--wrangler", "--json"]);
+      expect([stdout, r.json.error.code]).toEqual([stdout, "wrangler_failed"]);
+    }
+    expect(created()).toBe(0);
+  });
+
+  it("asks to install wrangler, and never downloads it", async () => {
+    for (const answer of [
+      { code: null, output: "spawn npx ENOENT" },
+      { code: 1, output: "npm error npx canceled due to missing packages and no YES option" },
+    ]) {
+      wrangler = () => answer;
+      const r = await deco(["create", "--wrangler", "--json"]);
+      expect([r.code, r.json.error.code]).toEqual([1, "wrangler_missing"]);
+      expect(r.text).toContain("npm install --save-dev wrangler");
+    }
+    expect(created()).toBe(0);
+  });
+
+  it("creates nothing when wrangler is not logged in, or the newest version isn't deployed", async () => {
+    const ready = wrangler;
     wrangler = () => ({
       code: 1,
       output: "\u001b[31mNot logged in.\u001b[0m 🪵  Logs were written to x",
     });
-    r = await deco(["create", "--wrangler"]);
+    let r = await deco(["create", "--wrangler"]);
     expect(r.text).toContain("wrangler: Not logged in.");
     expect(r.text).not.toContain("Logs were");
     wrangler = (c) =>
@@ -231,9 +346,11 @@ describe("deco keys create --wrangler", () => {
     r = await deco(["create", "--wrangler", "--json"]);
     expect(r.json.error.code).toBe("worker_not_deployed");
     expect(created()).toBe(0);
-    // An answer that it can't read doesn't stop it.
+    // An answer that it can't read doesn't stop it, and it says so.
     wrangler = (c) => (c === "versions list" ? { code: 1 } : ready(c, ""));
-    expect((await deco(["create", "--wrangler"])).code).toBe(0);
+    r = await deco(["create", "--wrangler"]);
+    expect(r.code).toBe(0);
+    expect(r.text).toContain("could not check that the newest version");
   });
 
   it("asks for --new when there is a pair, or the secret", async () => {
@@ -260,7 +377,7 @@ describe("deco keys create --wrangler", () => {
     expect([created(), puts().length]).toEqual([1, 3]);
   });
 
-  it("a save that fails says so, and never repeats what wrangler said about the key", async () => {
+  it("a save that fails says so, and never repeats what wrangler said", async () => {
     const ready = wrangler;
     const failing = (output: (key: string) => string) => {
       wrangler = (c, input) =>
@@ -270,15 +387,21 @@ describe("deco keys create --wrangler", () => {
       (k: string) => `bad value ${k}`,
       (k: string) => `│ ${k.match(/.{1,20}/g)!.join(" │\n│ ")} │`,
       (k: string) => `…${k.slice(60, 80)}`,
+      (k: string) => `said ${k.slice(60, 66)}`,
     ]) {
       failing(leak);
       const r = await deco(["create", "--wrangler", "--json"]);
       expect([r.code, r.json.error.code]).toEqual([1, "secret_not_saved"]);
-      expect(r.text).toContain("so it is not shown");
+      expect(r.text).toContain("(3 attempts): wrangler ended with exit code 1");
+      expect(r.text).not.toMatch(/bad value|said|│|…/);
       expect(r.text).toContain("--new");
     }
-    failing(() => "error 10000");
-    expect((await deco(["create", "--wrangler"])).text).toContain("(3 attempts): error 10000");
+    failing(() => "A request failed. x [code: 10215]\nmore");
+    const known = await deco(["create", "--wrangler"]);
+    expect(known.text).toContain("error 10215, the Worker's newest version isn't deployed");
+    expect(known.text).not.toContain("A request failed");
+    failing(() => "x [code: 99999]");
+    expect((await deco(["create", "--wrangler"])).text).toContain("Cloudflare's error 99999");
   });
 
   it("after a failed save, a person may see the key once; no is no", async () => {
@@ -287,6 +410,8 @@ describe("deco keys create --wrangler", () => {
     const asks: string[] = [];
     const no = await deco(["create", "--wrangler"], { answer: false, asks });
     expect([no.code, no.stdout, asks.length]).toEqual([1, [], 1]);
+    expect(no.text).toContain("the private key was discarded");
+    expect(no.text).toContain("deco keys create --wrangler --new");
     const yes = await deco(["create", "--wrangler"], { answer: true, mayShow: true });
     expect([yes.code, yes.stdout]).toEqual([0, [PRIVATE]]);
     // --json never asks.
@@ -313,6 +438,58 @@ describe("deco keys create without --wrangler", () => {
     const piped = await deco(["create", "--stdout-private"], { mayShow: true });
     expect([piped.code, piped.stdout]).toEqual([0, [PRIVATE]]);
     expect(runs).toEqual([]);
+  });
+});
+
+describe("who is at the terminal", () => {
+  const AGENTS = ["CLAUDECODE", "AI_AGENT", "CURSOR_AGENT", "CODEX_SANDBOX", "GEMINI_CLI"];
+
+  it("an agent or CI is never asked, and never sees the key", async () => {
+    const ready = wrangler;
+    wrangler = (c) => (c === "secret put" ? { code: 1 } : ready(c, ""));
+    for (const name of [...AGENTS, "CI"]) {
+      requests = [];
+      const asks: string[] = [];
+      const extra = { env: { [name]: "1" }, answer: true, asks };
+      const bare = await deco(["create"], extra);
+      expect([name, bare.code, bare.stdout, requests]).toEqual([name, 64, [], []]);
+      const failed = await deco(["create", "--wrangler"], extra);
+      expect([name, failed.code, failed.stdout, asks]).toEqual([name, 1, [], []]);
+      expect(failed.text).toContain("was not shown and is discarded");
+    }
+  });
+
+  it("an agent's --stdout-private is for a pipe, not its terminal", async () => {
+    const before = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const agent = { env: { CLAUDECODE: "1" } };
+    try {
+      Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+      const r = await deco(["create", "--stdout-private"], agent);
+      expect([r.code, r.stdout, requests]).toEqual([64, [], []]);
+      Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+      const piped = await deco(["create", "--stdout-private"], { ...agent, mayShow: true });
+      expect([piped.code, piped.stdout]).toEqual([0, [PRIVATE]]);
+    } finally {
+      if (before) Object.defineProperty(process.stdout, "isTTY", before);
+      else delete (process.stdout as { isTTY?: boolean }).isTTY;
+    }
+  });
+
+  it("Ctrl-C, Ctrl-D and the end of the input are a no", async () => {
+    const answer = async (typed: string | null) => {
+      const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
+      const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
+      const asked = askYesNo("Show it?", input, output);
+      if (typed === null) input.end();
+      else input.write(typed);
+      return asked;
+    };
+    expect(await answer("\u0003")).toBe(false);
+    expect(await answer("\u0004")).toBe(false);
+    expect(await answer(null)).toBe(false);
+    expect(await answer("\r")).toBe(false);
+    expect(await answer("n\r")).toBe(false);
+    expect(await answer("y\r")).toBe(true);
   });
 });
 
@@ -350,7 +527,6 @@ describe("deco keys create: Studio's refusals", () => {
       { privateKey: PRIVATE, publicKey: PRIVATE },
       { privateKey: other, publicKey: PUBLIC },
       { privateKey: PRIVATE },
-      null,
     ])
       expect(await refuse(200, pair)).toMatchObject({ code: 1, name: "bad_answer" });
   });
@@ -361,6 +537,25 @@ describe("deco keys create: Studio's refusals", () => {
     };
     const r = await deco(["create", "--wrangler", "--json"]);
     expect([r.code, r.json.error.code, created()]).toEqual([4, "keys_unknown", 1]);
+  });
+
+  it("a server error, or a 200 it can't read: the keys may exist", async () => {
+    for (const [status, body] of [
+      [500, {}],
+      [502, "bad gateway"],
+      [503, { code: "internal_error" }],
+      [201, PAIR],
+      [200, null],
+      [200, "x"],
+    ] as const) {
+      const r = await refuse(status, body);
+      expect([status, r.code, r.name]).toEqual([status, 4, "keys_unknown"]);
+      expect(r.text).toContain("See deco keys");
+    }
+    post = () => new Response(`{"privateKey":"${PRIVATE}`);
+    expect((await deco(["create", "--wrangler", "--json"])).json.error.code).toBe("keys_unknown");
+    // Known to come before the pair.
+    expect((await refuse(503, { code: "hosted_delivery_unconfigured" })).code).toBe(1);
   });
 
   it("not logged in stops before anything", async () => {

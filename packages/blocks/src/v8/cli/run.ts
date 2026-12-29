@@ -6,7 +6,7 @@
  * object, and what a person reads goes to stderr.
  */
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
+import { createInterface } from "node:readline";
 import { readSchemaFile, reportCheck } from "./check/index.ts";
 import { content, readSavedBlocks, savedBlocksFromMap, writeContent } from "./content.ts";
 import { consoleReporter, type Reporter, withColor } from "./log.ts";
@@ -131,8 +131,9 @@ Commands:
             keys create: create the site's two keys, a private one for its server and a public
             one for its browsers (owners and admins). A key can't be cancelled yet.
             --wrangler saves the private key as the secret DECO_PRIVATE_KEY of the Worker (its
-            name from the wrangler file, or --wrangler=<worker>) and never prints it: use it in
-            scripts and agents. Without it, a terminal shows the private key once.
+            name from the wrangler file, or --wrangler=<worker>, needed when the file has
+            environments) and never prints it: use it in scripts and agents. The site must have
+            wrangler installed. Without it, a person's terminal shows the private key once.
             --stdout-private: stdout is the private key alone, to pipe it on purpose.
             --new: create another pair when the site has one
   telemetry show the site's data, read only: requests, errors and logs from its server;
@@ -288,14 +289,44 @@ const stderrReporter: Reporter = {
   error: (message) => console.error(message),
 };
 
-async function askYesNo(question: string): Promise<boolean> {
-  const terminal = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    return /^y(es)?$/i.test((await terminal.question(`${question} [y/N] `)).trim());
-  } finally {
-    terminal.close();
-  }
+export function askYesNo(
+  question: string,
+  input: NodeJS.ReadableStream = process.stdin,
+  output: NodeJS.WritableStream = process.stderr,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const terminal = createInterface({ input, output });
+    let answered = false;
+    // Ctrl-C and Ctrl-D answer no: the command must go on, to say what happens then.
+    terminal.on("SIGINT", () => terminal.close());
+    terminal.on("close", () => {
+      if (!answered) output.write("\n");
+      resolve(false);
+    });
+    terminal.question(`${question} [y/N] `, (answer) => {
+      answered = true;
+      resolve(/^y(es)?$/i.test(answer.trim()));
+      terminal.close();
+    });
+  });
 }
+
+/** What agents set in the commands they run, also in a real terminal: an agent reads what a person would see. */
+const AGENT_ENV = [
+  "CLAUDECODE",
+  "AI_AGENT",
+  "AGENT",
+  "CURSOR_AGENT",
+  "CODEX_CI",
+  "CODEX_SANDBOX",
+  "CODEX_THREAD_ID",
+  "GEMINI_CLI",
+  "OPENCODE",
+  "COPILOT_CLI",
+  "AUGMENT_AGENT",
+  "CLINE_ACTIVE",
+];
+const isAgent = (env: Env) => AGENT_ENV.some((name) => env[name]);
 
 function stringFlag(flags: ParsedFlags, name: string): string | null {
   const value = flags[name];
@@ -486,13 +517,20 @@ async function runCommand(
       }
       if (positionals[0] !== "create")
         throw usageError(`unexpected argument "${positionals[0]}"\n${COMMANDS.keys!.usage}`);
-      const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !options.env.CI;
+      const agent = isAgent(options.env);
+      // The flag is for a pipe; an agent's terminal is its log.
+      if (agent && flags["stdout-private"] === true && process.stdout.isTTY)
+        throw usageError(
+          "an agent runs this in a terminal, so --stdout-private would show it the private key. No key was created. Use --wrangler, or pipe stdout to the secret store",
+        );
+      const alone = agent || Boolean(options.env.CI) || flags.json === true;
+      const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
       return keysCreate(remote(), {
         wrangler: wrangler === undefined ? null : wrangler === true ? true : String(wrangler),
         stdoutPrivate: flags["stdout-private"] === true,
         json: flags.json === true,
         another: flags.new === true,
-        confirm: flags.json ? undefined : (options.confirm ?? (terminal ? askYesNo : undefined)),
+        confirm: alone ? undefined : (options.confirm ?? (terminal ? askYesNo : undefined)),
         run: options.runWithInput,
         showPrivate: options.stdout ?? ((text) => process.stdout.write(`${text}\n`)),
       });
