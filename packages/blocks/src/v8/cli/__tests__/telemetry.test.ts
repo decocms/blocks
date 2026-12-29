@@ -310,7 +310,9 @@ describe("deco telemetry: missing data", () => {
     expect(r.text).toContain("48,210");
     expect(r.text.match(/Browser data is not connected/g)).toHaveLength(1);
     expect(r.text).toContain("Settings, Site data");
-    expect(r.text).toContain("createAnalytics({ publicKey })");
+    // Creating the keys may be refused for the same reason: it is not promised as the solution.
+    expect(r.text).toContain("deco Studio refuses that too");
+    expect(r.text).toContain("ask deco support to confirm that store belongs to your organization");
     expect(r.text).toContain("instead of DECO_TOKEN");
     const json = (await deco(["visitors", "--json"])).json;
     expect(json).toMatchObject({
@@ -491,6 +493,35 @@ describe("deco telemetry: the terminal", () => {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this looks for
     expect(r.text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]/);
     expect(r.text).toContain("a[2J31mb c");
+  });
+
+  it("--json escapes what JSON.stringify leaves, and the data is the same", async () => {
+    const name = "a\u001b\u007f\u009b31m\u061c\u200e\u2028\u202e\u2066é日😀";
+    data["visitors?events"] = visitors("events", {
+      rows: [{ name, count: 1, visitors: 1, custom: true }],
+    });
+    const ok = await deco(["events", "--json"]);
+    expect(ok.stdout[0]).toMatch(/^[^\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]+$/u);
+    expect(ok.stdout[0]).toContain("\\u009b31m");
+    expect(ok.json.answers.events.data.rows[0].name).toBe(name);
+    data["visitors?events"] = Response.json({ error: name, code: "x" }, { status: 400 });
+    const failed = await deco(["events", "--json"]);
+    expect(failed.stdout[0]).toMatch(/^[^\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]+$/u);
+    expect(failed.json.error.message).toContain(name);
+  });
+
+  it("a visit's length is rounded before it is split into minutes and seconds", async () => {
+    for (const [length, shown] of [
+      [119.7, "2m 0s"],
+      [59.4, "0m 59s"],
+      [0, "0m 0s"],
+    ] as const) {
+      data["visitors?summary"] = visitors("summary", {
+        summary: { visitors: 1, pageviews: 1, sessions: 1, bounceRate: 0, visitDurationS: length },
+        previous: null,
+      });
+      expect((await deco(["visitors"])).text).toMatch(new RegExp(`Visit length +${shown}`));
+    }
   });
 
   it("colour only when asked", async () => {

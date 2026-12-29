@@ -269,6 +269,16 @@ function checkPreviewUrl(value: string): string {
   return url.origin;
 }
 
+/**
+ * `--json`'s text. `JSON.stringify` escapes only U+0000 to U+001F; the other control characters and the direction
+ * overrides (a site's visitors can send them) are escaped too, so they never act on a terminal. The data is the same.
+ */
+const jsonText = (value: unknown) =>
+  JSON.stringify(value).replace(
+    /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
 /** Run one `deco` invocation; returns the exit code. */
 export async function runCli(argv: string[], options: RunOptions = {}): Promise<number> {
   let reporter = options.reporter ?? consoleReporter;
@@ -299,7 +309,7 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
     reporter.error(error.message);
     if (json) {
       stdout(
-        JSON.stringify({
+        jsonText({
           ok: false,
           exitCode: error.exitCode,
           error: { code: error.code, message: error.message },
@@ -311,7 +321,7 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   }
   if (json) {
     stdout(
-      JSON.stringify(
+      jsonText(
         outcome.exitCode === EXIT.ok
           ? { ok: true, ...outcome.result }
           : { ok: false, exitCode: outcome.exitCode, ...outcome.result },

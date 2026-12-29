@@ -1,7 +1,6 @@
 # `deco telemetry`: a site's data in the terminal
 
-Reads the site's data from the deco Editor (`GET <DECO_EDITOR_URL>/api/cli/v1/<org>/<site>/data/…`), the
-same numbers as its Monitoring screens. It only reads. The site, the organization and the login are those
+Reads the site's data from the deco Editor (`GET <DECO_EDITOR_URL>/api/cli/v1/<org>/<site>/data/…`). It only reads. The site, the organization and the login are those
 of the other remote commands (`DECO_SITE`, `DECO_ORG`, `DECO_TOKEN`; see
 [cli-reference.md](./cli-reference.md)).
 
@@ -15,6 +14,10 @@ of the other remote commands (`DECO_SITE`, `DECO_ORG`, `DECO_TOKEN`; see
 | `deco telemetry visitors` | Visits; top pages, sources, countries, devices | `24h`, `7d`, `30d` |
 | `deco telemetry vitals` | LCP, INP, CLS, TTFB, FCP at the 75th percentile; then per page | `1h`, `24h`, `7d`, `30d` |
 | `deco telemetry events` | The site's own events (`analytics.track`), then the automatic ones | `24h`, `7d`, `30d` |
+
+`requests`, `errors` and `logs` read what the editor's Monitoring screens read. `visitors`, `vitals`, `events` and
+`errors --browser` read only Deco Analytics. The editor's Traffic tab may still use its older source for the site, so
+its numbers can differ, and it can show traffic where the CLI shows none.
 
 Visits and events count whole UTC days: `24h` is today so far. Each heading prints the time it covers.
 Numbers can be one minute old.
@@ -35,7 +38,7 @@ Missing data is not a failure (exit 0): check `available` and `reason` before yo
 
 | `reason` | Means | Do |
 |---|---|---|
-| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Create the keys in the editor's Settings, Site data, and call `createAnalytics({ publicKey })` |
+| `not_connected` | Browser data: Studio did not confirm which analytics data is the site's | Look at the editor's Settings, Site data. With no keys, an owner or admin can try to create them, but Studio refuses that too while it can't confirm the owner. If it refuses, or the keys exist, ask deco support to confirm that the site belongs to the organization. With `DECO_TOKEN`, try the Studio login first |
 | `not_configured` | This deco Editor can't read browser data yet | Nothing in the site |
 | `not_available` | It can't be read now | Try again; then deco support |
 | `no_telemetry` | The server sent no measurements in 7 days | Create the keys, and `createCMS({ site, privateKey })` |

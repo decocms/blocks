@@ -1,7 +1,7 @@
 /**
  * `deco telemetry`: a site's data in the terminal. Every number comes from the deco Editor's one read API
  * (`GET <editor>/api/cli/v1/<org>/<site>/data/<path>`), the one its Monitoring screens and MCP tool `monitor_call`
- * read: the server's requests, errors and logs (`site/*`) and the browser's visits, Web Vitals and events (`visitors`).
+ * read (its Traffic tab may still ask an older source, so its visits can differ from `visitors`): the server's requests, errors and logs (`site/*`) and the browser's visits, Web Vitals and events (`visitors`).
  * The editor checks the person's access and picks the site's data; the CLI never names an analytics id. `--json` gives
  * the editor's answers as they are.
  *
@@ -71,8 +71,11 @@ const percent = (share: unknown) => {
   const value = share * 100;
   return value > 0 && value < 0.01 ? "<0.01%" : `${Number(value.toFixed(value < 1 ? 2 : 1))}%`;
 };
-const seconds = (value: unknown) =>
-  known(value) ? `${Math.floor(value / 60)}m ${String(Math.round(value) % 60)}s` : "-";
+const seconds = (value: unknown) => {
+  if (!known(value)) return "-";
+  const whole = Math.round(value);
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
+};
 const time = (value: unknown) => {
   const date = new Date(value as string | number);
   return Number.isNaN(date.getTime()) ? "-" : date.toISOString().slice(0, 19).replace("T", " ");
@@ -141,15 +144,17 @@ class Printer {
 /** What each reason of the editor means to a person, and what to do about it. */
 function missingText(what: "Server" | "Browser", reason: string | undefined, out: Printer): string {
   const { site } = out;
-  const keys = `an owner or admin of the organization opens ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data, and creates the site's keys.`;
+  const keys = `an owner or admin of the organization opens ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data, and creates the site's keys (if deco Studio refuses, ask deco support).`;
   switch (reason) {
     case "not_configured":
       return `${what} data is not available: this deco Editor is not set up to read it yet. There is nothing to change in the site.`;
     case "not_connected":
       return (
         `${what} data is not connected: deco Studio did not confirm which analytics data belongs to ${site}. ` +
-        `What to do: ${keys} Then the site calls createAnalytics({ publicKey }) in the browser. ` +
-        `If the keys exist, ${out.ctx.env.DECO_TOKEN?.trim() ? "try with your Studio login instead of DECO_TOKEN" : "ask deco support to confirm the site's owner"}.`
+        `What to do: ${out.ctx.env.DECO_TOKEN?.trim() ? "try with your Studio login instead of DECO_TOKEN. Then " : ""}` +
+        `open ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data. If the site has no keys, an owner or admin can try to create them, ` +
+        "but deco Studio refuses that too while it can't confirm the data's owner. " +
+        `If it refuses, or the site has keys already, ask deco support to confirm that ${site} belongs to your organization.`
       );
     case "not_available":
       return `${what} data is not available now. Try again in a few minutes; if it continues, tell deco support.`;
@@ -233,7 +238,8 @@ function printVisits(out: Printer, answer: Answer): boolean {
 function noBrowserData(out: Printer, what: string): void {
   out.note(
     `No ${what} in this time. If the site is live, check that it calls createAnalytics({ publicKey }) in the browser, ` +
-      "and that its host is in the editor's Settings, Site data, Allowed hosts.",
+      "and that its host is in the editor's Settings, Site data, Allowed hosts. " +
+      "The editor's Traffic tab may still read an older source, so it can show data that is not here.",
   );
 }
 
