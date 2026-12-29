@@ -3,6 +3,7 @@
 
 import {
   DEFAULT_STUDIO_ORIGIN,
+  MCP_APP_SANDBOX_ORIGIN,
   DEFAULT_STUDIO_ORIGINS as PROTOCOL_ORIGINS,
   STUDIO_PAGE_REFRESH as PROTOCOL_PAGE_REFRESH,
 } from "@decocms/blocks/protocol";
@@ -109,6 +110,11 @@ describe("studioOrigins (the origins the Studio channel trusts and the CSP allow
     expect(studioOrigins()).toEqual(DEFAULT_STUDIO_ORIGINS);
     // Each default is one of Studio's frame-ancestors (deco Editor's under https://*.decocms.com).
     for (const origin of DEFAULT_STUDIO_ORIGINS) expect(isStudioOrigin(origin)).toBe(true);
+    // Anyone's MCP app may frame the site; none is an origin the page loads code from.
+    expect(isStudioOrigin("https://a.apps.decocms.com")).toBe(true);
+    for (const origin of DEFAULT_STUDIO_ORIGINS) {
+      expect(MCP_APP_SANDBOX_ORIGIN.test(origin)).toBe(false);
+    }
   });
 
   it("DECO_STUDIO_ORIGIN, comma-separated, replaces the default; the binding option replaces both", () => {

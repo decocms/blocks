@@ -60,6 +60,23 @@ describe("withStudioCsp", () => {
     ]);
   });
 
+  it("lets the editor inside deco.chat (an MCP app at <label>.apps.decocms.com) frame the site, and never run code", () => {
+    delete process.env.DECO_STUDIO_ORIGIN;
+    const app = "0a1b-2c3d.apps.decocms.com";
+    // A CSP host source: `*.` matches any number of labels.
+    const allows = (directive: string | undefined) =>
+      (directive ?? "").split(" ").some((source) => {
+        const host = source.replace(/^https:\/\//, "");
+        return host.startsWith("*.") ? app.endsWith(host.slice(1)) : host === app;
+      });
+    for (const studioOrigins of [undefined, ["http://localhost:3000"], []]) {
+      const [script, ancestors] = withStudioCsp("script-src 'self'", { studioOrigins });
+      expect(allows(ancestors)).toBe(true);
+      expect(allows(script)).toBe(false);
+      expect(script).not.toContain("*");
+    }
+  });
+
   it("an empty list adds nothing to script-src", () => {
     expect(withStudioCsp("script-src 'self'", { studioOrigins: [] })).toEqual([
       "script-src 'self'",

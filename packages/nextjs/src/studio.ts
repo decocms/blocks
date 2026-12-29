@@ -39,6 +39,10 @@ export const STUDIO_ORIGIN = "https://studio.decocms.com";
  * The exact origins a page trusts for the Studio channel by default, and adds
  * to its CSP (`script-src`, `frame-ancestors`): Studio's production and
  * staging origins and deco Editor's (`editor.decocms.com`). No wildcard: each one is compared exactly.
+ * The page runs code from these alone. An MCP app in deco.chat's sandbox
+ * (`https://<label>.apps.decocms.com`) may also connect to the channel: that is
+ * `@decocms/blocks`' rule, not an entry here, because this list goes into
+ * `script-src`.
  */
 export const DEFAULT_STUDIO_ORIGINS: readonly string[] = Object.freeze([
   STUDIO_ORIGIN,
@@ -71,8 +75,9 @@ function asOrigin(value: unknown): string {
 /**
  * The Studio origins the page trusts: the Studio channel accepts messages and
  * modules from them, and the binding adds them to the page's CSP `script-src`
- * and `frame-ancestors`. The binding option when given (an empty list turns
- * the channel off), else the `DECO_STUDIO_ORIGIN` environment variable, a
+ * and `frame-ancestors`. Replacing the list replaces where modules load from;
+ * deco.chat's MCP app sandbox may connect with any list but an empty one. The
+ * binding option when given (an empty list turns the channel off), else the `DECO_STUDIO_ORIGIN` environment variable, a
  * comma-separated list (a local or staging Studio, such as
  * `http://localhost:3000`; read where `process.env` exists, so on the
  * server), else {@link DEFAULT_STUDIO_ORIGINS}. Each entry must be an exact
@@ -89,7 +94,9 @@ export function studioOrigins(option?: readonly string[]): readonly string[] {
 /**
  * Whether `origin` (a `MessageEvent.origin`, an `Origin` header) is one of
  * {@link STUDIO_ORIGINS}: `https`, the default port, and `decocms.com` or a
- * name under it.
+ * name under it. That includes anyone's MCP app
+ * (`https://<label>.apps.decocms.com`): enough to let it frame a page, never to
+ * run its code. For that, compare with {@link studioOrigins}.
  */
 export function isStudioOrigin(origin: string | null | undefined): boolean {
   if (typeof origin !== "string" || origin === "") return false;

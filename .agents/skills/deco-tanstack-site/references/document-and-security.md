@@ -85,9 +85,9 @@ progress bar.
   page whose route returns `pathTemplate` (and optionally `pageId`) in its loader data, else Studio
   picks it from the URL. In a frame it does nothing (v8 only: no v7 `scrollToComponent` /
   `editor::rerender` handler).
-- **`StudioChannel`**: on every page, production included, about 0.7 kB gzipped. When a trusted
-  Studio origin frames the page, it loads Studio's editor modules from that origin. Otherwise it
-  does nothing. It is the only way Studio's editor reaches the page.
+- **`StudioChannel`**: on every page, production included, about 0.8 kB gzipped. When a trusted
+  Studio origin frames the page, it loads Studio's editor modules from a trusted origin. Otherwise
+  it does nothing. It is the only way Studio's editor reaches the page.
 - **`DraftBadge`**: shown on a draft page outside Studio's frame. A draft link that can't be read
   anymore shows a notice and the release.
 
@@ -97,6 +97,11 @@ environment variable (comma-separated, read on the server; a local Studio such a
 from `@decocms/tanstack`). Each entry must be an exact `http(s)` origin; anything else is dropped.
 The worker puts the same list into the CSP. If you set `studioOrigins` on `DecoDocument`, set the
 same list on `createDecoWorker`; `DECO_STUDIO_ORIGIN` sets both.
+
+**The editor inside deco.chat** works with nothing to configure: an MCP app frames the site from
+`https://<label>.apps.decocms.com`, which may connect to the channel with any list but an empty one
+(`[]` turns the channel off). Anyone's MCP app runs there, so no module loads from it: modules load
+only from Studio's origins above. Never add it to `studioOrigins` or to `script-src`.
 
 Studio's editor modules find the page's sections by their `data-manifest-key`. How to render
 sections: `deco-site-authoring`.
@@ -136,7 +141,8 @@ createDecoWorker({
 - **`frame-ancestors`**, when the enforced policy has none: `STUDIO_FRAME_ANCESTORS` (`'self'`
   and Studio's hosts), Studio's origins, `frameAncestors`, and loopback (`http://localhost:*`,
   `http://127.0.0.1:*`) in `dev`. A `frame-ancestors` the site writes is kept as is: then Studio
-  frames the site only if that list names it.
+  frames the site only if that list names it (`https://*.decocms.com` covers the editor inside
+  deco.chat).
 - **Studio's origins in `script-src`** (and `script-src-elem`), so the Studio channel can import
   Studio's modules. A policy that restricts scripts only through `default-src` gets a `script-src`
   with `default-src`'s sources plus Studio's. A directive that is `'none'` stays as is.
