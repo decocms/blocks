@@ -963,6 +963,27 @@ describe("the draft hosts: the release's, as the CMS reads them", () => {
     }
   });
 
+  it("in development (dev), every host previews, whatever the release lists", async () => {
+    // A dev server at a sandbox's random public address, which no release lists.
+    const hosts = ["k3x9q2.style.dev", "localhost:5173", "elsewhere.example.com"];
+    for (const previewHosts of [["store.example.com"], []]) {
+      const cms = testCMS(snapshot({ previewHosts }));
+      for (const host of hosts) {
+        expect(await previews({ cms, dev: true }, host), `${previewHosts} ${host}`).toBe(true);
+        // The same CMS outside development still refuses a host off the list.
+        expect(await previews({ cms }, host), `${previewHosts} ${host}`).toBe(false);
+      }
+    }
+  });
+
+  it("in development, a release's SHA previews on every host too", async () => {
+    const SHA = "0123456789ab-01234567-89ab-7def-8123-456789abcdef";
+    const cms = testCMS(snapshot({ previewHosts: [] }));
+    const { get, entry } = setup({ cms, dev: true });
+    await get(`https://k3x9q2.style.dev/?__draft=${SHA}`);
+    expect(entry.served[0]?.headers.get("x-deco-version")).toBe(SHA);
+  });
+
   it("a refused host still ends a preview (?__draft=off expires the cookie anywhere)", async () => {
     const { get } = setup({ cms: testCMS(snapshot()) });
     expect((await get("/?__draft=off")).headers.get("set-cookie")).toContain("Max-Age=0");

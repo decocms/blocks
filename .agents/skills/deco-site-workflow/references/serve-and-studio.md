@@ -121,7 +121,8 @@ createCMS({
 ```
 
 A host pattern without a port matches any port. Before the first publish, or for a release published
-before Studio wrote `previewHosts`, every host previews.
+before Studio wrote `previewHosts`, every host previews. On TanStack, `vite dev` previews on every host
+with no `preview.hosts`: `createDecoWorker({ dev: import.meta.env.DEV })` skips the host check.
 
 Local dev reads content from the CDN like production. Editing `.deco/blocks` locally changes nothing
 on the page until you `deco push` it to a draft and open the draft link.

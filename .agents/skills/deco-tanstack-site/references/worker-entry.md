@@ -61,7 +61,7 @@ anyone bypass the cache on production.
 |---|---|
 | `serverEntry` | TanStack Start's server entry. Required. |
 | `cms` | The site's CMS. Required. |
-| `dev` | `import.meta.env.DEV`: `pageCache` is never called, and loopback may frame the site. |
+| `dev` | `import.meta.env.DEV`: `pageCache` is never called, loopback may frame the site, and a draft link previews on every host. Never a runtime env value. |
 | `csp` | `{ enforce?, reportOnly?, frameAncestors? }`: the site's Content-Security-Policy. Studio's origins are always added. |
 | `studioOrigins` | The Studio origins the CSP allows. Set the same list on `DecoDocument`. |
 | `pageCache` | `(page) => Promise<Response>`: the site's cache. Called only for requests `isCacheable` accepts. |
@@ -146,7 +146,7 @@ response that sets any other cookie. The key helpers (`assignmentsKey`, `cacheVe
 | Symptom | Look at |
 |---|---|
 | `/deco/invoke/...` answers 404 | Expected. Replace each call with a server function ([`server-functions.md`](./server-functions.md)). |
-| A draft link shows the published page | The host isn't in the CMS's preview hosts. Add it to `createCMS({ preview: { hosts } })`. |
+| A draft link shows the published page | The host isn't in the CMS's preview hosts. Add it to `createCMS({ preview: { hosts } })` (in `vite dev`, with `dev: import.meta.env.DEV`, every host previews). |
 | A redirect works on reload but not on a client-side navigation | `openPage` must check the redirects block too ([`routes-and-pages.md`](./routes-and-pages.md)). |
 | Studio can't frame the site | A `frame-ancestors` the site set itself, or `studioOrigins` set on one side only ([`document-and-security.md`](./document-and-security.md)). |
 | The page renders but the status is 200 for a CMS "not found" page | Set `x-page-status` from the route's `headers`. |

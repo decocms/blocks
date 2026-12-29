@@ -17,7 +17,7 @@
  *   must-revalidate`, `Vary: Cookie` and `noindex`. A link's cookie is set
  *   only with a response below 500; a link to a draft that can't be read
  *   anymore renders the release, expires the cookie and tells the page
- *   (`draftUnavailable`), never a 500.
+ *   (`draftUnavailable`), never a 500. With `dev`, every host previews.
  * - The CMS redirects, before any route.
  * - No page cache: caching is the site's (`pageCache`, the README's
  *   worker-entry recipe), with the helpers it needs exported here
@@ -145,7 +145,12 @@ export interface DecoWorkerOptions<Env = unknown> {
   serverEntry: ServerEntry;
   /** The site's CMS: drafts, the CMS redirects, the page templates of the request metric. */
   cms: CMS;
-  /** Local development (`import.meta.env.DEV`): `pageCache` is never called, loopback may frame the site. */
+  /**
+   * Local development: `pageCache` is never called, loopback may frame the
+   * site, and a Studio link previews on every host (no preview host check).
+   * Pass `import.meta.env.DEV`, which the bundler fixes at build time, never a
+   * value read at runtime: a deploy must not be able to turn it on.
+   */
   dev?: boolean;
   /**
    * The site's Content-Security-Policy. Studio's origins are always added:
@@ -706,7 +711,7 @@ export function createDecoWorker<Env = unknown>(options: DecoWorkerOptions<Env>)
     const preview = hasDraftSignal(incoming);
     let decision: DraftDecision = { version: null, setCookie: null };
     try {
-      decision = await decideDraft(cms, incoming);
+      decision = await decideDraft(cms, incoming, { dev });
     } catch {
       // The settings didn't load: the request gets the release.
     }

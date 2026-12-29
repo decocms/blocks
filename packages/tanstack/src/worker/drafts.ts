@@ -5,6 +5,12 @@
  * list, or with no `site` and no `preview.hosts`. The site declares nothing
  * here (PO 2026-10-22).
  *
+ * In local development (the worker's `dev`, `import.meta.env.DEV`, which the
+ * bundler fixes at build time) every host previews: a dev server may run at
+ * an address no release lists (a sandbox's random public URL), and Studio
+ * never writes such an address into the public `latest.json`. A build never
+ * takes this path.
+ *
  * The draft itself is the capability: a host check only bounds where a draft
  * link works. A request the check refuses gets the release, never an error.
  *
@@ -119,11 +125,13 @@ export interface DraftDecision {
  * pointer is read once before the page renders (`forDraft(...).revision()`,
  * the same read the page makes: every draft read under the request's release
  * check shares one read of the draft's files): a draft that can't
- * be read gives the release and `unavailable`, never an error page.
+ * be read gives the release and `unavailable`, never an error page. With
+ * `dev`, the host check is skipped: every host previews.
  */
 export async function decideDraft(
   cms: Pick<CMS, "readVersion" | "forDraft" | "checkRelease">,
   request: Request,
+  options: { dev?: boolean } = {},
 ): Promise<DraftDecision> {
   const url = new URL(request.url);
   const param = draftParam(url);
@@ -133,7 +141,8 @@ export async function decideDraft(
   if (version === null) return { version: null, setCookie: null };
   // One release check per draft request, shared below and by the page.
   const releaseCheck = namesDraft(version.version) ? await cms.checkRelease() : undefined;
-  if ((await cms.readVersion(request, { releaseCheck })) === null) {
+  // In development every host previews; otherwise the CMS's preview hosts decide.
+  if (options.dev !== true && (await cms.readVersion(request, { releaseCheck })) === null) {
     return { version: null, setCookie: null };
   }
   if (releaseCheck !== undefined) {
