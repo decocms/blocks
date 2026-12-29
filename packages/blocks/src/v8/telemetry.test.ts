@@ -550,16 +550,19 @@ describe("warning and error logs over OTLP", () => {
   ] as const)("exports a lone %s after an immediately started host hook, without another request", async (severity) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     vi.setSystemTime(0);
+    vi.stubGlobal("CompressionStream", undefined); // gzip runs on real time
+    const send = vi.spyOn(globalThis, "fetch");
     await withLogCollector(async (pipeline, payloads) => {
       pipeline[severity]("only request", {});
       expect(tasks).toHaveLength(1);
       // Start the host task while the batch is young: do not advance its age
       // before invoking it, as runBackground() does for the encoding tests.
       const background = Promise.all(tasks.splice(0).map((task) => task()));
-      await vi.advanceTimersByTimeAsync(9_999);
-      expect(payloads).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2_499);
+      expect(send).not.toHaveBeenCalled();
       expect(tasks).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
+      expect(send).toHaveBeenCalledTimes(1);
       await background;
       expect(wireLogs(payloads)).toMatchObject([
         {
@@ -871,6 +874,17 @@ describe("sending", () => {
       expect(counted(sent)).toBe(1);
     });
 
+    it("a lone request in a window a batch just opened waits 2.5 s, not the rest of the window", async () => {
+      const sent = start();
+      await requests(1, 2_500); // its batch leaves and opens a window
+      expect(sent).toHaveLength(1);
+      await upstream("https://search.example/q");
+      await vi.advanceTimersByTimeAsync(2_499);
+      expect(sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(2);
+    });
+
     it("a burst right after a batch, then silence, loses nothing", async () => {
       const sent = start();
       await vi.advanceTimersByTimeAsync(60_000);
@@ -954,56 +968,41 @@ describe("sending", () => {
     });
   });
 
-  it("with a binding's hook, a lone request after a held batch left waits only the rest of the window", async () => {
+  it("a host that starts its task late holds it 2.5 s at most, less when the window closes first", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
-    vi.setSystemTime(0);
-    const { sent } = collector();
-    createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
-    await upstream("https://search.example/q"); // cold: held for the window
-    const first = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(10_000);
-    await first;
-    expect(sent).toHaveLength(1);
-
-    // 15 s after the last measurement, 5 s into the window the held send opened.
-    await vi.advanceTimersByTimeAsync(5_000);
-    await upstream("https://search.example/q");
-    expect(tasks).toHaveLength(1);
-    const second = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(sent).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    await second;
-    expect(sent).toHaveLength(2);
-  });
-
-  it("waits only the remaining batch window when the host starts its task late", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.stubGlobal("CompressionStream", undefined); // gzip runs on real time
     vi.setSystemTime(0);
     const { sent } = collector();
     createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
     await upstream("https://search.example/q");
     await vi.advanceTimersByTimeAsync(4_000);
-    const background = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(5_999);
+    void tasks.shift()?.();
+    await vi.advanceTimersByTimeAsync(2_499);
     expect(sent).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
-    await background;
+    expect(sent).toHaveLength(1); // at 6.5 s, which opens the next window
+
+    await upstream("https://search.example/q");
+    await vi.advanceTimersByTimeAsync(9_000);
+    void tasks.shift()?.();
+    await vi.advanceTimersByTimeAsync(999);
     expect(sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent).toHaveLength(2);
   });
 
-  it("waits at most 10 s when the wall clock moves backwards before the host task starts", async () => {
+  it("holds 2.5 s at most when the wall clock moves backwards before the host task starts", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.stubGlobal("CompressionStream", undefined);
     vi.setSystemTime(0);
     const { sent } = collector();
     createCMS({ blocks: docsBlocks(), content: docsSnapshot(), telemetry: { endpoint: ENDPOINT } });
     await upstream("https://search.example/q");
     vi.setSystemTime(-5_000);
-    const background = Promise.all(tasks.splice(0).map((task) => task()));
-    await vi.advanceTimersByTimeAsync(9_999);
+    void tasks.shift()?.();
+    await vi.advanceTimersByTimeAsync(2_499);
     expect(sent).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
-    await background;
     expect(sent).toHaveLength(1);
   });
 
@@ -1105,9 +1104,10 @@ describe("sending", () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   });
 
-  it("on Workers with no hook yet, waitUntil keeps a lone log alive through the batch window", async () => {
+  it("on Workers with no hook yet, waitUntil keeps a lone log's request alive until its batch leaves", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     vi.setSystemTime(0);
+    vi.stubGlobal("CompressionStream", undefined); // gzip runs on real time
     // Exercise the automatic cloudflare:workers bootstrap, without a binding
     // installing the hook or another request arriving to trigger the export.
     delete (globalThis as Record<symbol, unknown>)[BACKGROUND_HOOK];
@@ -1142,7 +1142,7 @@ describe("sending", () => {
         settled = true;
       });
       expect(fetch).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(2_499);
       expect(settled).toBe(false);
       expect(fetch).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);

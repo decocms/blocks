@@ -553,8 +553,16 @@ export class TelemetryPipeline {
     // and the earlier request goes, without a send. The batch leaves when no
     // measurement took over for HOLD_MS, or when its window closes. So a busy
     // isolate sends once per window, a burst before a silence is sent whole,
-    // and no request is kept longer than HOLD_MS. A hold whose request died
-    // is taken over the same way. (`age` is negative after a clock set back.)
+    // and no request is kept longer than HOLD_MS. (`age` is negative after a
+    // clock set back.)
+    //
+    // Known limits:
+    // - A hold whose request died is taken over the same way, so if nothing is
+    //   measured from HOLD_STEP_MS after it began, its batch waits for the next
+    //   measurement, and is lost if the isolate is evicted first.
+    // - The hold is in Cloudflare's root span and `wall_time_ms`, median
+    //   included. For latency read `http.server.request.duration` or
+    //   `cloudflare.response.time_to_first_byte_ms`: neither includes it.
     if (age !== undefined && age >= 0 && age < HOLD_STEP_MS) return;
     this.#scheduled = mine;
     const closed = () => Date.now() - this.#windowStart >= FLUSH_MS;
