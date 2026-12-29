@@ -66,6 +66,7 @@ export {
   MCP_APP_SANDBOX_ORIGIN,
   type ModuleMessage,
   type PageChannelMessage,
+  STUDIO_MODULES_PATH,
   STUDIO_PAGE_REFRESH,
   type StudioChannelContext,
   type StudioChannelMessage,

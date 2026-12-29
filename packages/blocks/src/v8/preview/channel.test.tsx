@@ -386,8 +386,8 @@ describe("StudioChannel", () => {
 
   it("stays small: it ships inline in every page, production included", () => {
     // 1.6 kB raw, about 0.8 kB gzipped, in each page's HTML; no client JS.
-    expect(STUDIO_CHANNEL_SCRIPT.length).toBeLessThan(1600);
-    expect(gzipSync(STUDIO_CHANNEL_SCRIPT).length).toBeLessThan(840);
+    expect(STUDIO_CHANNEL_SCRIPT.length).toBeLessThan(1700);
+    expect(gzipSync(STUDIO_CHANNEL_SCRIPT).length).toBeLessThan(880);
   });
 
   describe("an MCP app in deco.chat's sandbox (https://<label>.apps.decocms.com)", () => {
@@ -488,7 +488,7 @@ describe("StudioChannel", () => {
       const importer = vi.fn(async () => ({ default: () => {} }));
       for (const origin of LOOK_ALIKES) {
         const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [origin]);
-        page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, origin);
+        page.post({ type: "deco:load", url: `${EDITOR}/studio-modules/v1/x.js` }, origin);
         await flush();
         expect(page.posted, origin).not.toHaveBeenCalled();
         page.unmount();
@@ -500,8 +500,8 @@ describe("StudioChannel", () => {
       const importer = vi.fn(async () => ({ default: () => {} }));
       const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [APP]);
       unmount = page.unmount;
-      page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, APP, window);
-      page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, APP, null);
+      page.post({ type: "deco:load", url: `${EDITOR}/studio-modules/v1/x.js` }, APP, window);
+      page.post({ type: "deco:load", url: `${EDITOR}/studio-modules/v1/x.js` }, APP, null);
       await flush();
       expect(importer).not.toHaveBeenCalled();
     });
@@ -531,7 +531,7 @@ describe("StudioChannel", () => {
       const importer = vi.fn(async () => ({ default: () => {} }));
       const page = mount([], true, importer, [APP], `${APP}/`);
       unmount = page.unmount;
-      page.post({ type: "deco:load", url: `${EDITOR}/x.js` }, APP);
+      page.post({ type: "deco:load", url: `${EDITOR}/studio-modules/v1/x.js` }, APP);
       await flush();
       expect(page.listeners).toEqual([]);
       expect(page.posted).not.toHaveBeenCalled();
@@ -543,11 +543,43 @@ describe("StudioChannel", () => {
       const page = mount(["http://localhost:3000"], true, importer, [APP]);
       unmount = page.unmount;
       expect(page.posted.mock.calls).toEqual([[READY, APP]]);
-      for (const url of [`${APP}/x.js`, `${EDITOR}/x.js`, "http://localhost:3000/m.js"]) {
+      const local = "http://localhost:3000/studio-modules/v1/m.js";
+      for (const url of [`${APP}/x.js`, `${EDITOR}/studio-modules/v1/m.js`, local]) {
         page.post({ type: "deco:load", url }, APP);
       }
       await flush();
-      expect(importer.mock.calls).toEqual([["http://localhost:3000/m.js"]]);
+      expect(importer.mock.calls).toEqual([[local]]);
+    });
+
+    it("may name only Studio's built modules, not another file on a trusted origin", async () => {
+      const importer = vi.fn(async () => ({ default: () => {} }));
+      const page = mount(DEFAULT_STUDIO_ORIGINS, true, importer, [APP]);
+      unmount = page.unmount;
+      page.posted.mockClear();
+      const paths = [
+        "/api/acme/fs/files/read?path=evil.js",
+        "/api/acme/fs/files/read?path=/studio-modules/v1/wireframe.js",
+        "/api/x.js#/studio-modules/v1/wireframe.js",
+        "/studio-modules/../api/acme/fs/files/read?path=evil.js",
+        "/studio-modules/%2e%2e/api/acme/fs/files/read?path=evil.js",
+        "/studio-modules/..%2fapi/evil.js",
+        "/studio-modules/..\\api/evil.js",
+        "/x/studio-modules/v1/wireframe.js",
+        "//studio-modules/v1/wireframe.js",
+        "/studio-modules",
+        "/studio-modules/",
+        "/studio-modules-evil/x.js",
+      ];
+      for (const origin of DEFAULT_STUDIO_ORIGINS) {
+        for (const path of paths) page.post({ type: "deco:load", url: origin + path }, APP);
+      }
+      await flush();
+      expect(importer).not.toHaveBeenCalled();
+      expect(page.posted).not.toHaveBeenCalled();
+      const url = `${STUDIO}/studio-modules/v1/html-swap.js?build=1`;
+      page.post({ type: "deco:load", url }, APP);
+      await flush();
+      expect(importer.mock.calls).toEqual([[url]]);
     });
   });
 });

@@ -26,7 +26,9 @@
  * 3. The page accepts the message only when `event.origin` is one of the
  *    trusted origins or the sandbox's, the sender is the parent window, and the
  *    module URL's origin is exactly one of the trusted origins (never the
- *    sandbox's, whoever asks); then it `import()`s the URL, once per URL, and
+ *    sandbox's, whoever asks), under `/studio-modules/` when the sandbox asks
+ *    ({@link STUDIO_MODULES_PATH}: a trusted origin may also serve files its
+ *    users upload); then it `import()`s the URL, once per URL, and
  *    calls the module's default export with a {@link StudioChannelContext}
  *    bound to the message's origin. It answers
  *    `{ type: "deco:loaded", url }`, or `{ type: "deco:load-error", url,
@@ -45,7 +47,7 @@
  * sandbox is never in `script-src`. The bootstrap's inline script takes the
  * site's `nonce`.
  */
-export { MCP_APP_SANDBOX_ORIGIN } from "../v8/preview/sandbox.ts";
+export { MCP_APP_SANDBOX_ORIGIN, STUDIO_MODULES_PATH } from "../v8/preview/sandbox.ts";
 
 /** Studio's production origin. */
 export const DEFAULT_STUDIO_ORIGIN = "https://studio.decocms.com";

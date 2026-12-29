@@ -50,7 +50,8 @@ layout from being cached.
   Message types are in `@decocms/blocks/protocol`.
 - **The editor inside deco.chat** works with nothing to configure: an MCP app
   frames the site from `https://<label>.apps.decocms.com`, which may connect to
-  the channel. Anyone's MCP app runs there, so no module loads from it: never
+  the channel. Anyone's MCP app runs there, so no module loads from it, and
+  it may ask only for the ones under `/studio-modules/` on a trusted origin: never
   add it to `studioOrigins` or to `script-src`.
 
 ## Which page "." opens

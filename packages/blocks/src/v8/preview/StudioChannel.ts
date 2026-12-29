@@ -15,7 +15,8 @@
  * - Whose code runs: a module's URL must be on one of the Studio origins,
  *   whoever asks (and never a `blob:` URL). Anyone's MCP app runs in that
  *   sandbox, so it may ask for Studio's modules and talk to them, never bring
- *   its own.
+ *   its own. Studio's origin also serves files its users upload, so an app may
+ *   name only what is under `/studio-modules/` (`STUDIO_MODULES_PATH`).
  *
  * Framed (`window.parent !== window`), it posts `{ type: "deco:ready" }` with
  * each Studio origin as the `targetOrigin`, so the browser delivers it only to
@@ -38,7 +39,7 @@
  */
 import { createElement, type ReactNode } from "react";
 import { exactOrigins } from "./origins.ts";
-import { MCP_APP_SANDBOX_ORIGIN } from "./sandbox.ts";
+import { MCP_APP_SANDBOX_ORIGIN, STUDIO_MODULES_PATH } from "./sandbox.ts";
 
 export interface StudioChannelProps {
   /**
@@ -78,7 +79,7 @@ return}
 var h;
 if(typeof d.url!=="string")return;
 try{h=new URL(d.url)}catch(err){return}
-if(t.indexOf(h.origin)<0||h.protocol==="blob:")return;
+if(t.indexOf(h.origin)<0||h.protocol==="blob:"||t.indexOf(o)<0&&!${STUDIO_MODULES_PATH}.test(h.pathname))return;
 h=h.href;
 if(seen[h])return;
 seen[h]=1;

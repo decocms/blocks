@@ -12,3 +12,12 @@
  * label. The channel's inline script embeds it as its source, so no flags.
  */
 export const MCP_APP_SANDBOX_ORIGIN = /^https:\/\/[a-z0-9-]+\.apps\.decocms\.com$/;
+
+/**
+ * The only paths, on a trusted origin, an app in that sandbox may name as a
+ * module: Studio's and deco Editor's built modules. Studio's origin also serves
+ * files its users upload, so the origin alone doesn't say whose code a URL is.
+ * Tests a parsed URL's `pathname`; no `%`, so nothing a server may decode into
+ * another path. Embedded in the inline script as well: no flags.
+ */
+export const STUDIO_MODULES_PATH = /^\/studio-modules\/[A-Za-z0-9_./-]+$/;

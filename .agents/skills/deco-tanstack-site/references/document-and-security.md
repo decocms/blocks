@@ -101,7 +101,7 @@ same list on `createDecoWorker`; `DECO_STUDIO_ORIGIN` sets both.
 **The editor inside deco.chat** works with nothing to configure: an MCP app frames the site from
 `https://<label>.apps.decocms.com`, which may connect to the channel with any list but an empty one
 (`[]` turns the channel off). Anyone's MCP app runs there, so no module loads from it: modules load
-only from Studio's origins above. Never add it to `studioOrigins` or to `script-src`.
+only from Studio's origins above, and for such an app only from `/studio-modules/` there. Never add it to `studioOrigins` or to `script-src`.
 
 Studio's editor modules find the page's sections by their `data-manifest-key`. How to render
 sections: `deco-site-authoring`.
