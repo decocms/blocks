@@ -161,16 +161,16 @@ function notConnectedText(
       );
     case "no_permission":
       return (
-        `${what} data is not connected: ${hasToken ? "DECO_TOKEN" : "your deco Studio login"} has no access to the analytics of ${site}. ` +
-        `What to do: ${hasToken ? `try with your Studio login instead of DECO_TOKEN (${loginCommand(env)}), or ` : ""}ask an owner or admin of the organization for access.`
+        `${what} data is not connected: ${hasToken ? "DECO_TOKEN" : "your deco Studio login"} has no permission to read the analytics of ${site}, or of the other site whose analytics it reads, if any. ` +
+        `What to do: ${hasToken ? `use an API key with the analytics permissions, or your Studio login instead of DECO_TOKEN (${loginCommand(env)})` : "ask an owner or admin of the organization for access"}.`
       );
     case "app_token":
       return (
-        `${what} data is not connected: DECO_TOKEN is a token that deco Studio gave to its editor, and it can't read this data. ` +
-        `What to do: remove DECO_TOKEN and use your Studio login (${loginCommand(env)}).`
+        `${what} data is not connected: DECO_TOKEN is an app token of the deco Editor, which can't read this data. ` +
+        `What to do: use your Studio login instead of DECO_TOKEN (${loginCommand(env)}), or an API key with the analytics permissions.`
       );
     case "unknown_app":
-      return `${what} data is not available yet: deco has not turned it on in deco Studio. There is nothing to change in the site.`;
+      return `${what} data is not available: this deco Studio has no analytics app. There is nothing to change in the site, and trying again does not help.`;
     default:
       return null;
   }

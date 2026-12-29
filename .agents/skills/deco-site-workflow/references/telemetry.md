@@ -50,9 +50,9 @@ Missing data is not a failure (exit 0): check `available` and `reason` before yo
 | `detail` | Means | Do |
 |---|---|---|
 | `unproven`, `in_doubt` | deco can't confirm which analytics data is the site's | Ask deco support to confirm that the site belongs to the organization |
-| `no_permission` | The login or `DECO_TOKEN` has no access to the site's analytics | With `DECO_TOKEN`, try the Studio login. Or ask an owner or admin of the organization for access |
-| `app_token` | `DECO_TOKEN` is a token that Studio gave to its editor | Remove `DECO_TOKEN` and use the Studio login |
-| `unknown_app` | deco has not turned this on in Studio yet | Nothing in the site |
+| `no_permission` | The login or `DECO_TOKEN` has no analytics permissions on the site, or on the other site whose analytics it reads, if any | With `DECO_TOKEN`: an API key with the analytics permissions, or the Studio login. With the login: ask an owner or admin of the organization for access |
+| `app_token` | `DECO_TOKEN` is an app token of the deco Editor, which can't read this data | Use the Studio login instead, or an API key with the analytics permissions |
+| `unknown_app` | This deco Studio has no analytics app | Nothing: trying again does not help |
 
 A failed read is a failure, with the CLI's usual exit codes (3 auth, 4 network or a 5xx, 5 busy).
 `telemetry_unsupported`: that deco Editor is older than this command.

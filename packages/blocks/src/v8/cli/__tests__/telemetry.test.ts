@@ -340,16 +340,21 @@ describe("deco telemetry: missing data", () => {
       expect(await text(detail)).toContain("ask deco support to confirm that store belongs");
 
     const denied = await text("no_permission");
-    expect(denied).toContain("DECO_TOKEN has no access to the analytics of store");
+    expect(denied).toContain(
+      "DECO_TOKEN has no permission to read the analytics of store, or of the other site",
+    );
     expect(denied).toContain("npx decocms auth login");
-    expect(denied).toContain("ask an owner or admin of the organization for access");
+    expect(denied).toContain("an API key with the analytics permissions");
     const login = await text("no_permission", { env: { DECO_TOKEN: undefined }, run: TOKEN });
-    expect(login).toContain("your deco Studio login has no access to the analytics of store");
+    expect(login).toContain(
+      "your deco Studio login has no permission to read the analytics of store, or of the other site",
+    );
+    expect(login).toContain("ask an owner or admin of the organization for access");
     expect(login).not.toContain("DECO_TOKEN");
     const app = await text("app_token");
-    expect(app).toContain("remove DECO_TOKEN and use your Studio login (npx decocms auth login");
+    expect(app).toContain("use your Studio login instead of DECO_TOKEN (npx decocms auth login");
     const off = await text("unknown_app");
-    expect(off).toContain("nothing to change in the site");
+    expect(off).toContain("nothing to change in the site, and trying again does not help");
     for (const t of [denied, login, app, off]) expect(t).not.toContain("deco support");
   });
 
