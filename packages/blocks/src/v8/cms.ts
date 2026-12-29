@@ -30,7 +30,7 @@ import {
   type SavedSettings,
   type SettingsDefaults,
 } from "./settings.ts";
-import { siteKeyKind } from "./siteKey.ts";
+import { isBrowserKey } from "./siteKey.ts";
 import {
   resolveDestination,
   SITE_TOKEN,
@@ -86,6 +86,7 @@ class CMSInstance {
   readonly #interval: number;
   readonly #warned = new Set<string>();
   #telemetry: TelemetryPipeline | undefined;
+  #browserKeyReported = false;
   readonly #caps: SettingsDefaults;
   /** Settings of a `CMS` block with nothing to run, per release index. */
   #staticSettings = new WeakMap<IndexedContent, SavedSettings>();
@@ -125,7 +126,14 @@ class CMSInstance {
   applySiteToken(token: string | undefined): void {
     if (this.#telemetry !== undefined || !token || !this.config.site) return;
     const destination = resolveDestination(this.config.telemetry, this.config.site, token);
-    if (destination === null) return;
+    if (destination === null) {
+      // The bindings call this on every request: say it once.
+      if (this.config.telemetry !== false && isBrowserKey(token) && !this.#browserKeyReported) {
+        this.#browserKeyReported = true;
+        reportBrowserKey("the platform's site token (DECO_SITE_TOKEN on Workers)");
+      }
+      return;
+    }
     this.#telemetry = new TelemetryPipeline(destination);
     setCurrentTelemetry(this.#telemetry);
   }
@@ -577,18 +585,22 @@ function validatePrivateKey(config: CMSConfig): void {
     );
   }
   const name = privateKey ? "privateKey" : "token";
-  const kind = siteKeyKind(privateKey || token);
-  // A `dq_` key under the old name reached telemetry before, and still does: that site keeps running.
-  if (kind === "public" || (kind === "dq" && privateKey)) {
-    throw new TypeError(
-      `createCMS: ${name} got the site's public key, which belongs in the browser, in ` +
-        "createAnalytics({ publicKey }); pass the site's private key here",
-    );
-  }
   // The key is the site's credential: it means nothing without the site it belongs to.
   if ((privateKey || token) && !config.site) {
     throw new TypeError(`createCMS: ${name} needs site: pass both, or site alone`);
   }
+  if (isBrowserKey(privateKey || token)) reportBrowserKey(`createCMS: ${name}`);
+}
+
+/**
+ * The value comes from a runtime secret, so the mistake shows only in production: the site keeps
+ * working without hosted telemetry (`resolveDestination` drops the key) instead of failing to load.
+ */
+function reportBrowserKey(where: string): void {
+  console.error(
+    `[decocms/blocks] ${where} got the site's public key, so hosted telemetry is off. The public ` +
+      "key belongs in the browser, in createAnalytics({ publicKey }); set the site's private key here.",
+  );
 }
 
 function resolveInterval(configured: number | undefined): number {

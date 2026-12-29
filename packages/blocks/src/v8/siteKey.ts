@@ -22,6 +22,12 @@ export function siteKeyKind(key: unknown): SiteKeyKind {
   return isPublic ? "public" : "private";
 }
 
+/** A key for the browser, signed or `dq_`: never a server credential. */
+export function isBrowserKey(key: unknown): boolean {
+  const kind = siteKeyKind(key);
+  return kind === "public" || kind === "dq";
+}
+
 function payloadOf(token: string): Record<string, unknown> | null {
   const segments = token.split(".");
   if (segments.length !== 3 || !segments.every((s) => /^[\w-]+$/.test(s))) return null;

@@ -100,7 +100,7 @@ export const client = (request: Request) => contentClient(cms, request);
 | `blocks` | The block map. Required. |
 | `content` | The content module (`.deco/blocks.gen.ts`) or a loader. Use it **or** `site`. |
 | `site` | The site's ID in Studio. Content then comes from the delivery CDN at runtime. Passing `content` too throws. |
-| `privateKey` | The site's private key, a secret. Sends telemetry to the hosted collector. Needs `site`. `token` is its old name and still works (from 8.38; earlier versions have only `token`). |
+| `privateKey` | The site's private key, a secret. Sends telemetry to the hosted collector. Needs `site`. With the public key by mistake, the log has an error and hosted telemetry is off. `token` is its old name and still works (from 8.38; earlier versions have only `token`). |
 | `preview.hosts` | Hosts where draft links preview, besides the ones Studio writes into the release. |
 | `preview.draftHosts` | Hosts a draft pointer may point at; replaces the defaults. |
 | `interval` | ms between content update checks; default 60 000, minimum 5 000. |
@@ -134,6 +134,8 @@ collected (the server, an opted-out visitor, localhost without `dev: true`).
   browser it is refused: the console says so and nothing is sent.
 - Events go to `https://analytics.decocms.com`. With a strict Content-Security-Policy, add it to
   `connect-src`. The site's list of allowed hosts must include the page's host.
+- `Referrer-Policy: no-referrer` or `same-origin` works, except in browsers without `fetch`
+  `keepalive` (Firefox before 133): there the batch sent as the page closes is refused.
 - An older `dq_` key works as `publicKey` and keeps sending to the page's own host (`/_dq/e`).
 
 Create one client per request with `contentClient(cms, request)`. It builds

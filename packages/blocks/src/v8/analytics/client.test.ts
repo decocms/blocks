@@ -312,6 +312,76 @@ describe("createAnalytics", () => {
   });
 });
 
+describe("the last batch, when the page is hidden", () => {
+  const CROSS = "https://collector.example/_dq/e";
+  /** The names `sendBeacon` carried, per call; `ok` is what it answers. */
+  const beacons = (ok = true) => {
+    const sent: { url: string; blob: Blob }[] = [];
+    const sendBeacon = (url: string, blob: Blob) => ok && sent.push({ url, blob }) > 0;
+    vi.stubGlobal("navigator", { sendBeacon });
+    return sent;
+  };
+  /** Earlier tests' clients still listen on this window: only this one's endpoint counts. */
+  const hide = async (options: Record<string, unknown>) => {
+    const api = await start(options);
+    posts = [];
+    api!.track("last_event");
+    window.dispatchEvent(new Event("pagehide"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const lastPosts = (url: string) =>
+    posts.filter((p) => p.url === url && p.body.events.some((e) => e[WIRE.name] === "last_event"));
+
+  it("same origin: the beacon, as always, and no fetch", async () => {
+    const sent = beacons();
+    await hide({ endpoint: "/_dq/e?same" });
+    expect(sent.filter((b) => b.url === "/_dq/e?same")).toHaveLength(1);
+    expect(posts.filter((p) => p.url === "/_dq/e?same")).toEqual([]);
+  });
+
+  it("the page's own origin written in full is still same origin", async () => {
+    const sent = beacons();
+    const own = `${location.origin}/_dq/e?full`;
+    await hide({ endpoint: own });
+    expect(sent.filter((b) => b.url === own)).toHaveLength(1);
+    expect(posts.filter((p) => p.url === own)).toEqual([]);
+  });
+
+  it("cross origin: a CORS keepalive fetch that needs no preflight, and no beacon", async () => {
+    const sent = beacons();
+    const url = `${CROSS}?cors`;
+    await hide({ endpoint: url });
+    expect(lastPosts(url)).toHaveLength(1);
+    expect(sent.filter((b) => b.url === url)).toEqual([]);
+    const init = vi
+      .mocked(fetch)
+      .mock.calls.filter(([u]) => u === url)
+      .at(-1)?.[1];
+    expect(init).toMatchObject({ keepalive: true, headers: { "Content-Type": "text/plain" } });
+    expect(init?.mode).toBeUndefined();
+  });
+
+  it("cross origin: a refused fetch falls back to the beacon", async () => {
+    const sent = beacons();
+    const url = `${CROSS}?refused`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(new TypeError("quota"))),
+    );
+    await hide({ endpoint: url });
+    expect(sent.filter((b) => b.url === url)).toHaveLength(1);
+  });
+
+  it("cross origin without keepalive support: the beacon", async () => {
+    const sent = beacons();
+    const url = `${CROSS}?old`;
+    vi.stubGlobal("Request", class {});
+    await hide({ endpoint: url });
+    expect(sent.filter((b) => b.url === url)).toHaveLength(1);
+    expect(lastPosts(url)).toEqual([]);
+  });
+});
+
 describe("the same events as the standalone tag", () => {
   const out = mkdtempSync(join(tmpdir(), "dq-client-"));
   afterAll(() => rmSync(out, { recursive: true, force: true }));

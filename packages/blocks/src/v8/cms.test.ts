@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCMS, instanceOf, resetForTests } from "./cms";
+import { currentTelemetry } from "./telemetry";
 import { docsBlocks, docsSnapshot, fakeStudio } from "./testFixtures";
 import type { Loader, Snapshot } from "./types";
 
@@ -786,17 +787,17 @@ describe("privateKey", () => {
     [{ privateKey: PUBLIC }, "privateKey"],
     [{ token: PUBLIC }, "token"],
     [{ privateKey: "dq_SiteKey000000000000000" }, "privateKey"],
-  ])("refuses a public key, saying where it belongs, without printing it", (config, name) => {
-    const message = messageOf(config);
-    expect(message).toContain(`${name} got the site's public key`);
+    [{ token: "dq_SiteKey000000000000000" }, "token"],
+  ])("a public key in its place is an error in the log, not a site that fails to load", (config, name) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const cms = createCMS({ blocks: {}, site: "acme", ...config });
+    expect(typeof cms.client).toBe("function");
+    expect(currentTelemetry()).toBeUndefined();
+    expect(error).toHaveBeenCalledTimes(1);
+    const message = String(error.mock.calls[0]);
+    expect(message).toContain(`createCMS: ${name} got the site's public key`);
     expect(message).toContain("createAnalytics({ publicKey })");
     for (const key of Object.values(config)) expect(message).not.toContain(key);
-  });
-
-  it("leaves an unknown key under the old name alone, as before", () => {
-    expect(() =>
-      createCMS({ blocks: {}, site: "acme", token: "dq_SiteKey000000000000000" }),
-    ).not.toThrow();
   });
 
   it("needs site, by its own name", () => {

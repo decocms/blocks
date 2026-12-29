@@ -20,6 +20,7 @@
 import { hasBackgroundHook, later, runInBackground } from "./background.ts";
 import { rate, type SampleRates, TELEMETRY_DEFAULTS } from "./builtins/data.ts";
 import { isResolutionError } from "./errors.ts";
+import { isBrowserKey } from "./siteKey.ts";
 import { scrubText } from "./telemetryText.ts";
 import type { CMSError, Telemetry, TelemetryConfig } from "./types.ts";
 
@@ -139,7 +140,8 @@ export function resolveDestination(
   if (typeof config?.endpoint === "string" && config.endpoint) {
     return { endpoint: config.endpoint, headers: { ...config.headers }, site, resource, defaults };
   }
-  if (!token) return null;
+  // A browser key is no credential: the collector refuses it, so it is never sent as one.
+  if (!token || isBrowserKey(token)) return null;
   return {
     endpoint: HOSTED_TELEMETRY_ENDPOINT,
     headers: { authorization: `Bearer ${token}` },
