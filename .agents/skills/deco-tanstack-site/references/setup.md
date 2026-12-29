@@ -130,7 +130,8 @@ Then `analytics.track("banner_click", { banner: "natal" })` anywhere, before it 
 modules' helpers (`addToCart`, …) are on `await analytics.ready`, which is null when nothing is
 collected (the server, an opted-out visitor, localhost without `dev: true`).
 
-- The site has two keys. The private one is for `createCMS({ privateKey })` on the server. In the
+- The site has two keys. `deco keys create --wrangler` creates both and saves the private one as the
+  Worker's secret `DECO_PRIVATE_KEY`; `deco keys` shows the public one. The private one is for `createCMS({ privateKey })` on the server. In the
   browser it is refused: the console says so and nothing is sent.
 - Events go to `https://analytics.decocms.com`. With a strict Content-Security-Policy, add it to
   `connect-src`. The site's list of allowed hosts must include the page's host.

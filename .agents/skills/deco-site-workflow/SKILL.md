@@ -15,7 +15,7 @@ A v8 site has two things that change on different schedules:
 
 The `deco` CLI is the `bin` of `@decocms/blocks`. It connects the two: it sends the schema to the deco
 Editor, checks content against the code, and moves content between `.deco/blocks` and the deco Editor
-(`DECO_EDITOR_URL`; the CLI makes no call to Studio, only its login is Studio's).
+(`DECO_EDITOR_URL`; only the login and `deco keys` are Studio's).
 
 This skill covers the 8.10+ CLI (content on the CDN). `deco serve` was removed in 8.10.0. See
 [serve-and-studio.md](./references/serve-and-studio.md).
@@ -30,6 +30,7 @@ This skill covers the 8.10+ CLI (content on the CDN). `deco serve` was removed i
 | [`references/check.md`](./references/check.md) | `deco check` prints errors or warnings, or you want it as a gate |
 | [`references/content-layout.md`](./references/content-layout.md) | What each file in `.deco/` is, block names and file names, `__resolveType`, references, the built-in blocks, what goes in git |
 | [`references/delivery.md`](./references/delivery.md) | A publish doesn't show on the site; a site fails with `LOADER_FAILED`; how the CDN, polling and draft previews work |
+| [`references/keys.md`](./references/keys.md) | The site needs its private and public keys (telemetry, browser analytics): `deco keys`, `deco keys create` |
 | [`references/telemetry.md`](./references/telemetry.md) | You need a site's numbers from the terminal: requests, errors, logs, visitors, Web Vitals, events (`deco telemetry`), or they are "not connected" |
 | [`references/deploy.md`](./references/deploy.md) | Setting up CI and the deploy: order of schema push, check and publish; where `DECO_SITE`, `DECO_TOKEN` and other secrets live |
 | [`references/cli-reference.md`](./references/cli-reference.md) | The exact flags, env vars, exit codes, `--json` output and common error lines of every command |

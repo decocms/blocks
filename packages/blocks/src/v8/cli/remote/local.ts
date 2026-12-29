@@ -81,6 +81,87 @@ export function stripJsonc(text: string): string {
   return out.join("");
 }
 
+/** One Worker of the wrangler file: the top level (`env: null`) or a section of `env`. */
+export interface WranglerWorker {
+  env: string | null;
+  name: string | null;
+  /** Its `account_id`; `null` when the file gives none. */
+  account: string | null;
+}
+
+/** The folder's wrangler file, the one wrangler itself would read, and its Workers, the top level first. */
+export function wranglerWorkers(
+  paths: DecoPaths,
+): { file: string; workers: WranglerWorker[] } | null {
+  // wrangler's own order.
+  for (const name of ["wrangler.json", "wrangler.jsonc", "wrangler.toml"]) {
+    const file = path.join(paths.root, name);
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new CliError(`${name}: ${(error as Error).message}`, { code: "invalid_config" });
+    }
+    let config: any;
+    if (name === "wrangler.toml") config = tomlWorkers(text);
+    else
+      try {
+        config = JSON.parse(stripJsonc(text));
+      } catch (error) {
+        throw new CliError(`${name}: invalid JSON: ${(error as Error).message}`, {
+          code: "invalid_config",
+        });
+      }
+    const string = (value: unknown) => (typeof value === "string" && value ? value : null);
+    const top: WranglerWorker = {
+      env: null,
+      name: string(config?.name),
+      account: string(config?.account_id),
+    };
+    // As wrangler does: a section inherits the account, and its name is the top one with its own at the end.
+    const sections = Object.entries<any>(config?.env ?? {}).map(([env, section]) => ({
+      env,
+      name: string(section?.name) ?? (top.name && `${top.name}-${env}`),
+      account: string(section?.account_id) ?? top.account,
+    }));
+    return { file, workers: [top, ...sections] };
+  }
+  return null;
+}
+
+/** `name`, `account_id` and `env` of a `wrangler.toml`; an `env` written in a form this can't read is an error. */
+function tomlWorkers(text: string): Record<string, any> {
+  const sections: Record<string, any> = {};
+  const config: Record<string, any> = { env: sections };
+  let target: Record<string, any> | null = config;
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      const keys = [...header[1]!.matchAll(/"([^"]*)"|'([^']*)'|([\w-]+)/g)].map(
+        (m) => m[1] ?? m[2] ?? m[3]!,
+      );
+      target = null;
+      if (keys[0] !== "env") continue;
+      if (keys.length === 1) throw unreadableEnv();
+      const section = sections[keys[1]!] ?? {};
+      sections[keys[1]!] = section;
+      if (keys.length === 2) target = section;
+      continue;
+    }
+    if (target === config && /^\s*["']?env["']?\s*[.=]/.test(line)) throw unreadableEnv();
+    const match = /^\s*(name|account_id)\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line);
+    if (match && target) target[match[1]!] = match[2] ?? match[3];
+  }
+  return config;
+}
+
+const unreadableEnv = () =>
+  new CliError(
+    "wrangler.toml: deco can't read how env is written there. Write each environment as a table: [env.<name>]",
+    { code: "invalid_config" },
+  );
+
 /** `vars.DECO_SITE` of a `wrangler.toml`: in its `[vars]` table or a top-level inline `vars = {…}`. */
 export function wranglerTomlVar(text: string, key: string): string | undefined {
   const string = `(?:"((?:[^"\\\\]|\\\\.)*)"|'([^']*)')`;

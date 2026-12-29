@@ -16,7 +16,7 @@ export function siteKeyKind(key: unknown): SiteKeyKind {
   if (typeof key !== "string") return "other";
   if (key.startsWith("dq_")) return "dq";
   if (!key.includes(".")) return "other";
-  const claims = payloadOf(key);
+  const claims = siteKeyClaims(key);
   const isPublic =
     claims?.use === "analytics" && typeof claims.site_id === "string" && !("site" in claims);
   return isPublic ? "public" : "private";
@@ -28,7 +28,8 @@ export function isBrowserKey(key: unknown): boolean {
   return kind === "public" || kind === "dq";
 }
 
-function payloadOf(token: string): Record<string, unknown> | null {
+/** What a signed key says, not verified; `null` when it isn't a JWT. */
+export function siteKeyClaims(token: string): Record<string, unknown> | null {
   const segments = token.split(".");
   if (segments.length !== 3 || !segments.every((s) => /^[\w-]+$/.test(s))) return null;
   try {

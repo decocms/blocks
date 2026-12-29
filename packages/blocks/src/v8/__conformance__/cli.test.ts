@@ -410,6 +410,7 @@ describe("cli.mdx", () => {
       "publish",
       "drafts",
       "releases",
+      "keys",
       "check",
       // Kept for content without a site (git-backed .deco/blocks, what the v7 migration writes).
       "content",

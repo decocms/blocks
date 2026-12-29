@@ -179,7 +179,7 @@ function notConnectedText(
 /** What each reason of the editor means to a person, and what to do about it. */
 function missingText(what: "Server" | "Browser", { reason, detail }: Answer, out: Printer): string {
   const { site } = out;
-  const keys = `an owner or admin of the organization opens ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data, and creates the site's keys (if deco Studio refuses, ask deco support).`;
+  const keys = `if deco keys lists none, an owner or admin of the organization runs deco keys create --wrangler, or creates them in ${editorUrl(out.ctx.env)}, Settings, Site data (if deco Studio refuses, ask deco support).`;
   switch (reason) {
     case "not_configured":
       return `${what} data is not available: this deco Editor is not set up to read it yet. There is nothing to change in the site.`;
@@ -188,7 +188,7 @@ function missingText(what: "Server" | "Browser", { reason, detail }: Answer, out
         notConnectedText(what, detail, out) ??
         `${what} data is not connected: deco Studio did not confirm which analytics data belongs to ${site}. ` +
           `What to do: ${out.ctx.env.DECO_TOKEN?.trim() ? "try with your Studio login instead of DECO_TOKEN. Then " : ""}` +
-          `open ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data. If the site has no keys, an owner or admin can try to create them, ` +
+          `run deco keys, or open ${site} in ${editorUrl(out.ctx.env)}, Settings, Site data. If the site has no keys, an owner or admin can try to create them (deco keys create --wrangler), ` +
           "but deco Studio refuses that too while it can't confirm the data's owner. " +
           `If it refuses, or the site has keys already, ask deco support to confirm that ${site} belongs to your organization.`
       );

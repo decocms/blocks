@@ -15,6 +15,8 @@ The same commands are importable from `@decocms/blocks/cli` (`runCli`, `schema`,
 | `deco publish` | `--draft=<name>` (required), `--message=<text>` | Makes a draft live |
 | `deco drafts` | `list` \| `new <name> [--preview=<url>]` \| `discard <name>` \| `url <name>` \| `preview <name> <url \| --reset>` | Manage drafts; `--preview`/`preview` are rarely needed: only to see a pull request's schema change in a draft on that PR's deploy preview; otherwise pass no URL (`--reset` goes back to the site's address) |
 | `deco releases` | `--cursor=<cursor>` | Published revisions, newest first, 50 a page |
+| `deco keys` | | The site's public keys and when they were created, read only. See [keys.md](./keys.md) |
+| `deco keys create` | `--wrangler[=<worker>]` \| `--stdout-private`, `--new` | Creates the site's private and public keys, and saves the private one as a Worker's secret |
 | `deco telemetry` | `[requests \| errors \| logs \| visitors \| vitals \| events]`, `--range=<range>`; `errors`: `--browser`; `logs`: `--level=error,warn`, `--search=<text>`, `--cursor=<cursor>` | The site's data, read only. See [telemetry.md](./telemetry.md) |
 | `deco check` | `--draft=<name>` \| `--revision=<id>` | Content against `.deco/schema.gen.json` |
 | `deco content` | `--watch` | `.deco/blocks` into `.deco/blocks.gen.ts`, for content without a site |
@@ -49,14 +51,14 @@ Flag values take `--name=value` or `--name value`. Boolean flags take no value
 | `DECO_TOKEN` | Bearer token (a Studio API key) | the output of `npx decocms auth token --target=<DECO_STUDIO_URL>` |
 | `DECO_EDITOR_URL` | deco Editor base: the content API of every remote command, `schema push` included | `https://editor.decocms.com` |
 | `DECO_ORG` | The site's Studio organization (slug) | none: the deco Editor finds the one org of yours with exactly one project for `DECO_SITE` |
-| `DECO_STUDIO_URL` | Studio's base, only as the `--target` of the Studio CLI's login (`npx decocms auth login` / `auth token`) | `https://studio.decocms.com` |
+| `DECO_STUDIO_URL` | Studio's base: the `--target` of the Studio CLI's login (`npx decocms auth login` / `auth token`), and where `deco keys` goes | `https://studio.decocms.com` |
 
 Reads of production and of past revisions go to `https://delivery.decocms.com` with no token. Drafts
 are resolved through the content API, so they need one. The content API is the deco Editor's CLI API
 for every site: drafts, push, publish, releases and `schema push` call its CMS tools
 (`POST <DECO_EDITOR_URL>/api/cli/v1/<org>/<site>/tools/<tool>`). The org is `DECO_ORG`, else the
 editor finds it (`GET <DECO_EDITOR_URL>/api/cli/v1/sites/<site>`). Both a Studio API key
-(`DECO_TOKEN`) and the Studio CLI's login work. The CLI makes no HTTP call to Studio, and no Studio
+(`DECO_TOKEN`) and the Studio CLI's login work. Only `deco keys` calls Studio, which signs the keys; no Studio
 switch ("Blocks v8 site", "Editor v8") is needed. The login itself stays Studio's: the deco Editor
 takes Studio's tokens.
 
@@ -97,6 +99,8 @@ Per command, the result carries:
 | `publish` | `draft`, `result` (`published` or `up-to-date`), `revision`, `previous` (when published), `draftEmptied`, `changes` |
 | `drafts` | `list`: `drafts`. `new`: `draft`. `discard`: `draft`, `discarded`. `url`: `draft`, `previewUrl`, `pointer`. `preview`: `draft`, `previewServerUrl`, `previewUrl` |
 | `releases` | `live`, `revisions: [{ id, status, meta }]` (`status`: `current`, `listed`, `unreadable`), `nextCursor` |
+| `keys` | `site`, `keys: [{ kid, createdAt, publicKey }]`, `serverOnly` (count of older keys with no public one) |
+| `keys create` | `site`, `publicKey`, `createdAt`, `worker`, `secret`. Never the private key |
 | `telemetry` | `site`, `view`, `range`, `answers` (the deco Editor's answers, by name) |
 | `check` | `blocks`, `errors`, `warnings`, `problems` |
 | `schema push` | `etag`, `blocksMajor` (and `draft` with `--draft`) |
