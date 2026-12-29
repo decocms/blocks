@@ -748,3 +748,60 @@ describe("site and token", () => {
     expect(() => createCMS({ blocks: {}, content: docsSnapshot() })).not.toThrow();
   });
 });
+
+describe("privateKey", () => {
+  const jwt = (claims: unknown) =>
+    ["{}", JSON.stringify(claims), "signature"]
+      .map((part) => Buffer.from(part).toString("base64url"))
+      .join(".");
+  const PRIVATE = jwt({ site: "acme", kid: "k1", iat: 1 });
+  const PUBLIC = jwt({ use: "analytics", site_id: "s1", site_slug: "acme", kid: "k1", iat: 1 });
+  const messageOf = (config: Record<string, unknown>): string => {
+    try {
+      createCMS({ blocks: {}, site: "acme", ...config });
+    } catch (error) {
+      expect(error).toBeInstanceOf(TypeError);
+      return (error as Error).message;
+    }
+    throw new Error("createCMS accepted it");
+  };
+
+  it("is token's new name: either, or both with one value, make the same CMS with no warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = instanceOf(createCMS({ blocks: {}, site: "acme", privateKey: PRIVATE }));
+    expect(instanceOf(createCMS({ blocks: {}, site: "acme", token: PRIVATE }))).toBe(first);
+    createCMS({ blocks: {}, site: "acme", privateKey: PRIVATE, token: PRIVATE });
+    createCMS({ blocks: {}, site: "acme", privateKey: "", token: PRIVATE });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("refuses two different keys, without printing them", () => {
+    const message = messageOf({ privateKey: PRIVATE, token: "TOKEN-TWO" });
+    expect(message).toContain("privateKey and token are two names for the same key");
+    expect(message).not.toContain("TOKEN-TWO");
+    expect(message).not.toContain(PRIVATE);
+  });
+
+  it.each([
+    [{ privateKey: PUBLIC }, "privateKey"],
+    [{ token: PUBLIC }, "token"],
+    [{ privateKey: "dq_SiteKey000000000000000" }, "privateKey"],
+  ])("refuses a public key, saying where it belongs, without printing it", (config, name) => {
+    const message = messageOf(config);
+    expect(message).toContain(`${name} got the site's public key`);
+    expect(message).toContain("createAnalytics({ publicKey })");
+    for (const key of Object.values(config)) expect(message).not.toContain(key);
+  });
+
+  it("leaves an unknown key under the old name alone, as before", () => {
+    expect(() =>
+      createCMS({ blocks: {}, site: "acme", token: "dq_SiteKey000000000000000" }),
+    ).not.toThrow();
+  });
+
+  it("needs site, by its own name", () => {
+    expect(() => createCMS({ blocks: {}, content: docsSnapshot(), privateKey: PRIVATE })).toThrow(
+      new TypeError("createCMS: privateKey needs site: pass both, or site alone"),
+    );
+  });
+});

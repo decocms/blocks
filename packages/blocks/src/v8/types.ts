@@ -237,7 +237,7 @@ export type Match<T> =
 /**
  * Where telemetry goes. With `endpoint`, to that OTLP/HTTP collector, with
  * `headers`; without one, to the hosted Deco CMS collector when `createCMS`
- * has a `token`, and nowhere otherwise.
+ * has a `privateKey`, and nowhere otherwise.
  */
 export interface TelemetryConfig {
   /** An OTLP/HTTP base URL; each signal is sent to `<endpoint>/v1/<signal>`. */
@@ -295,8 +295,16 @@ export interface CMSConfig {
    */
   site?: string;
   /**
-   * Your site token (server-only secret): sends telemetry to the hosted Deco
-   * CMS collector. Releases and drafts don't use it. Needs `site`.
+   * Your site's private key (server-only secret): sends telemetry to the
+   * hosted Deco CMS collector. Releases and drafts don't use it. Needs `site`.
+   * The site's public key is another one, for the browser:
+   * `createAnalytics({ publicKey })` in `@decocms/blocks/analytics/client`.
+   */
+  privateKey?: string;
+  /**
+   * The old name of `privateKey`; it keeps working. Passing both with
+   * different values is an error.
+   * @deprecated Use `privateKey`.
    */
   token?: string;
 }

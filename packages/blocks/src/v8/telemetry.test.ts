@@ -141,6 +141,18 @@ describe("where telemetry goes", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "privateKey",
+    "token",
+  ])("%s goes to the hosted collector as the Bearer", async (name) => {
+    const { sent } = collector();
+    createCMS({ blocks: docsBlocks(), site: "acme", [name]: "tok" });
+    await upstream("https://search.example/q");
+    await runBackground();
+    expect(sent[0]?.url).toBe(`${HOSTED_TELEMETRY_ENDPOINT}/v1/metrics`);
+    expect(sent[0]?.headers.authorization).toBe("Bearer tok");
+  });
+
   it("a top-level token turns it on to the hosted collector; telemetry: false opts out", async () => {
     createCMS({ blocks: docsBlocks(), site: "acme", token: "tok" });
     expect(currentTelemetry()).toBeDefined();

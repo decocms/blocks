@@ -100,15 +100,41 @@ export const client = (request: Request) => contentClient(cms, request);
 | `blocks` | The block map. Required. |
 | `content` | The content module (`.deco/blocks.gen.ts`) or a loader. Use it **or** `site`. |
 | `site` | The site's ID in Studio. Content then comes from the delivery CDN at runtime. Passing `content` too throws. |
-| `token` | The site token, a secret. Sends telemetry to the hosted collector. Needs `site`. |
+| `privateKey` | The site's private key, a secret. Sends telemetry to the hosted collector. Needs `site`. `token` is its old name and still works (from 8.38; earlier versions have only `token`). |
 | `preview.hosts` | Hosts where draft links preview, besides the ones Studio writes into the release. |
 | `preview.draftHosts` | Hosts a draft pointer may point at; replaces the defaults. |
 | `interval` | ms between content update checks; default 60 000, minimum 5 000. |
 | `telemetry` | Where telemetry goes, or `false`. |
 
 Create the CMS once, at module scope. The SDK reads no environment: the site passes `site` and
-`token`. On Workers that is `import { env } from "cloudflare:workers"` (`env.DECO_SITE`, and the
-token as a secret).
+`privateKey`. On Workers that is `import { env } from "cloudflare:workers"` (`env.DECO_SITE`, and
+the key as a secret).
+
+## Browser analytics
+
+Off until the site turns it on. Page views and your own events, with the site's **public** key
+(from 8.38):
+
+```ts
+// src/analytics.ts
+import { createAnalytics } from "@decocms/blocks/analytics/client";
+
+export const analytics = createAnalytics({
+  publicKey: "<the site's public key>", // it may appear in the page
+  modules: ["vitals", "click"],         // optional; page views need none
+});
+```
+
+Import that file from the root route, so it runs once in the browser; on the server it does nothing.
+Then `analytics.track("banner_click", { banner: "natal" })` anywhere, before it loads too. The
+modules' helpers (`addToCart`, …) are on `await analytics.ready`, which is null when nothing is
+collected (the server, an opted-out visitor, localhost without `dev: true`).
+
+- The site has two keys. The private one is for `createCMS({ privateKey })` on the server. In the
+  browser it is refused: the console says so and nothing is sent.
+- Events go to `https://analytics.decocms.com`. With a strict Content-Security-Policy, add it to
+  `connect-src`. The site's list of allowed hosts must include the page's host.
+- An older `dq_` key works as `publicKey` and keeps sending to the page's own host (`/_dq/e`).
 
 Create one client per request with `contentClient(cms, request)`. It builds
 `cms.client({ version, visitor, experiments, campaigns })` from the headers the worker set, so the

@@ -195,6 +195,123 @@ describe("startAnalytics", () => {
   });
 });
 
+const jwt = (claims: unknown) => {
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  return `${part({ alg: "EdDSA", typ: "JWT" })}.${part(claims)}.${"A".repeat(86)}`;
+};
+const PUBLIC_KEY = jwt({
+  use: "analytics",
+  site_id: "s123",
+  site_slug: "my-store",
+  kid: "k1",
+  iat: 1767000000,
+});
+const PRIVATE_KEY = jwt({ site: "my-store", kid: "k1", iat: 1767000000 });
+
+describe("createAnalytics", () => {
+  const create = async (options: Record<string, unknown>) => {
+    const { createAnalytics } = await import("./client.ts");
+    return createAnalytics({ dev: true, ...options } as never);
+  };
+
+  it("returns at once, and delivers the events tracked before the client loaded, in order", async () => {
+    const analytics = await create({ publicKey: PUBLIC_KEY });
+    analytics.track("banner_click", { banner: "natal" });
+    expect(posts).toEqual([]);
+    const api = (await analytics.ready) as Api;
+    analytics.track("after_load");
+    api.flush();
+    expect(names()).toEqual(["$pageview", "banner_click", "after_load"]);
+    expect(events()[1][WIRE.props]).toEqual({ banner: "natal" });
+  });
+
+  it("sends a signed public key to analytics.decocms.com, as `key` beside the events", async () => {
+    await (await create({ publicKey: PUBLIC_KEY })).ready;
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toBe("https://analytics.decocms.com/_dq/e");
+    expect(posts[0].body.key).toBe(PUBLIC_KEY);
+  });
+
+  it("keeps a signed key with its collector whatever an older snippet left on the page", async () => {
+    w.__dq = { q: [], k: "dq_SiteKey000000000000000", e: "/_dq/e" };
+    await (await create({ publicKey: PUBLIC_KEY })).ready;
+    expect(posts[0].url).toBe("https://analytics.decocms.com/_dq/e");
+    expect(posts[0].body.key).toBe(PUBLIC_KEY);
+  });
+
+  it("an explicit endpoint wins, and the modules and tests work as in startAnalytics", async () => {
+    const analytics = await create({
+      publicKey: PUBLIC_KEY,
+      endpoint: "https://collector.example/_dq/e",
+      modules: ["commerce"],
+      experiments: { hero: true },
+    });
+    const api = (await analytics.ready) as Api;
+    api.addToCart({ value: 5 });
+    api.flush();
+    expect(new Set(posts.map((p) => p.url))).toEqual(new Set(["https://collector.example/_dq/e"]));
+    expect(names()).toEqual(["$pageview", "add_to_cart"]);
+    expect(events()[0][WIRE.exp]).toEqual({ hero: "on" });
+  });
+
+  it("keeps a dq_ key's address: the page's own host", async () => {
+    await (await create({ publicKey: "dq_SiteKey000000000000000" })).ready;
+    expect(posts[0].url).toBe("/_dq/e");
+    expect(posts[0].body.key).toBe("dq_SiteKey000000000000000");
+  });
+
+  it("called twice before it loads (StrictMode, two imports), counts one page view", async () => {
+    const [a, b] = [
+      await create({ publicKey: PUBLIC_KEY }),
+      await create({ publicKey: PUBLIC_KEY }),
+    ];
+    a.track("from_a");
+    b.track("from_b");
+    const api = (await a.ready) as Api;
+    await b.ready;
+    api.flush();
+    expect(names().sort()).toEqual(["$pageview", "from_a", "from_b"]);
+  });
+
+  it.each([
+    ["the private key", PRIVATE_KEY],
+    [
+      "a public key that also works as a server key",
+      jwt({ use: "analytics", site: "x", site_id: "x" }),
+    ],
+    ["a token that can't be read", "secret-part.!!!.secret-part"],
+    ["another secret", "sk_live_secret-part"],
+    ["nothing", undefined],
+  ])("refuses %s: starts nothing, sends nothing, warns without printing it", async (_, key) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const beacon = vi.fn();
+    vi.stubGlobal("navigator", { ...navigator, sendBeacon: beacon });
+    const analytics = await create({ publicKey: key, modules: ["click"] });
+    analytics.track("banner_click");
+    expect(await analytics.ready).toBeNull();
+    analytics.track("banner_click");
+    // Core never ran: no global, no listener, no timer.
+    expect(posts).toEqual([]);
+    expect(beacon).not.toHaveBeenCalled();
+    expect(w.__dq).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const text = String(warn.mock.calls[0]);
+    expect(text).toContain("analytics did not start");
+    if (key) for (const part of key.split(".")) expect(text).not.toContain(part);
+    warn.mockRestore();
+  });
+
+  it("startAnalytics refuses the private key too, and sends a signed one to the same address", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await start({ key: PRIVATE_KEY })).toBeNull();
+    expect(posts).toEqual([]);
+    expect(String(warn.mock.calls)).not.toContain(PRIVATE_KEY.split(".")[1]);
+    warn.mockRestore();
+    await start({ key: PUBLIC_KEY });
+    expect(posts[0].url).toBe("https://analytics.decocms.com/_dq/e");
+  });
+});
+
 describe("the same events as the standalone tag", () => {
   const out = mkdtempSync(join(tmpdir(), "dq-client-"));
   afterAll(() => rmSync(out, { recursive: true, force: true }));
