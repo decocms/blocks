@@ -24,6 +24,7 @@ type Cfg = {
   hr?: number; // heatmap module: per-view sampling rate
   er?: string[]; // errors module: cross-origin hosts that count as ours
   h?: number; // heatmap module: 0 = switched off by the server
+  path?: (pathname: string) => string; // the only way the page's address leaves, when set
 };
 
 const w = globalThis as typeof globalThis & Record<string, any>;
@@ -115,6 +116,31 @@ const uuidv7 = (): string => {
   ).toString(16)}${h.slice(4, 7)}-${h.slice(7, 19)}`;
 };
 
+/** With `cfg.path`, for a page whose address holds an id or a name. If it throws the event says
+ *  "/", never the real path; the same for an answer that is not a path. */
+const pathOf = (p: string): string => {
+  if (!cfg.path) return p;
+  try {
+    const to: unknown = cfg.path(p);
+    return typeof to === "string" && to ? to : "/";
+  } catch {
+    return "/";
+  }
+};
+/** The referrer can be a page of this site too. With `cfg.path`, only its origin and mapped path
+ *  leave, and of another site only the origin. */
+const referrer = (): string => {
+  const r = document.referrer;
+  if (!cfg.path || !r) return r;
+  try {
+    const u = new URL(r);
+    if (!/^https?:$/.test(u.protocol)) return "";
+    return u.origin + (u.origin === location.origin ? pathOf(u.pathname) : "/");
+  } catch {
+    return "";
+  }
+};
+
 function enqueue(
   rawName: unknown,
   rawProps: unknown,
@@ -147,14 +173,15 @@ function enqueue(
     [WIRE.event_id]: uuidv7(),
     [WIRE.ts]: new Date().toISOString(),
     [WIRE.name]: name,
-    [WIRE.path]: location.pathname.slice(0, LIMITS.pathLen),
+    [WIRE.path]: location.pathname,
     [WIRE.props]: props,
   };
-  if (document.referrer) e[WIRE.referrer] = document.referrer.slice(0, LIMITS.refLen);
+  const ref = referrer();
+  if (ref) e[WIRE.referrer] = ref.slice(0, LIMITS.refLen);
   // On EVERY event of the page load, not just the landing pageview: an event fired
   // after a client-side route change still belongs to the campaign that brought the
   // visitor, and by then the query string is long gone.
-  if (hasCampaign) e[WIRE.utm] = campaign;
+  if (hasCampaign && !cfg.path) e[WIRE.utm] = campaign;
   // Installed by the consent module, which only tier-1 sites download. Core asks; it does
   // not know what consent is, the same way it does not know what a cart is.
   const ci = (w as any).__dqCid?.();
@@ -170,6 +197,8 @@ function enqueue(
       e[short ?? k] = v;
     }
   }
+  // After `extra`: a module that measured an earlier view brings that view's path.
+  e[WIRE.path] = pathOf(e[WIRE.path] as string).slice(0, LIMITS.pathLen);
   if (trunc.size) e[WIRE._trunc] = [...trunc];
 
   queue.push(e);
@@ -220,6 +249,10 @@ function applyCommand(cmd: Record<string, unknown> | null) {
 
 const payload = (events: QueuedEvent[]) => JSON.stringify({ site: cfg.s, key: cfg.k, events });
 
+/** With `cfg.path`, the `Referer` header must not carry the address either: it is whole on a page with
+ *  `unsafe-url`, and by default on a collector of the page's own origin. */
+const policy = (): ReferrerPolicy | undefined => (cfg.path ? "strict-origin" : undefined);
+
 /** The last chance to deliver, so it does not get to fail quietly.
  *
  *  sendBeacon returns false more often than people expect: over the browser's beacon
@@ -245,6 +278,7 @@ function sendFinal(body: string): void {
       body,
       keepalive: true,
       headers: { "Content-Type": "text/plain" },
+      referrerPolicy: policy(),
     }).catch(() => {});
     log("final via keepalive fetch", body.length);
   } catch (e) {
@@ -265,9 +299,16 @@ const CROSS_ORIGIN = (() => {
  *  or `same-origin` it says `Origin: null` and a site that lists its hosts loses the batch. A CORS
  *  fetch always says the real origin, with no preflight for text/plain. It goes first only where
  *  the browser has `keepalive` (without it the fetch dies with the page), and a refused one (the
- *  64 KB quota) falls back to the beacon. If the batch did arrive, `event_id` dedups it. */
+ *  64 KB quota) falls back to the beacon. If the batch did arrive, `event_id` dedups it.
+ *
+ *  First too with `cfg.path`: `sendBeacon` takes no referrer policy, so its `Referer` follows the
+ *  page's. As a fallback it can still carry the address there. */
 function sendLast(body: string): void {
-  if (!CROSS_ORIGIN || typeof Request !== "function" || !("keepalive" in Request.prototype))
+  if (
+    (!CROSS_ORIGIN && !cfg.path) ||
+    typeof Request !== "function" ||
+    !("keepalive" in Request.prototype)
+  )
     return sendFinal(body);
   try {
     fetch(ENDPOINT, {
@@ -275,6 +316,7 @@ function sendLast(body: string): void {
       body,
       keepalive: true,
       headers: { "Content-Type": "text/plain" },
+      referrerPolicy: policy(),
     }).catch(() => sendFinal(body));
     log("final via cors fetch", body.length);
   } catch {
@@ -301,6 +343,7 @@ function flush(final = false) {
     body: payload(batch),
     keepalive: true,
     headers: { "Content-Type": "text/plain" },
+    referrerPolicy: policy(),
   })
     .then((r) => (r.status === 200 ? r.json() : null))
     .then((cmd) => {
@@ -508,7 +551,8 @@ function boot() {
   // origin handshake: until an allow-listed parent speaks first, it does nothing at all.
   // Opened by Studio as a window instead of framed: a site whose `frame-ancestors` cannot list
   // Studio (the commerce platform fixes it to the store's own domain) still gets its heatmap.
-  if (/[?&]dq_view=1(&|$)/.test(location.search) && (w.top !== w.self || w.opener)) {
+  // Not with `path`: the overlay tells Studio the page's address, title and text.
+  if (!cfg.path && /[?&]dq_view=1(&|$)/.test(location.search) && (w.top !== w.self || w.opener)) {
     skipped = true;
     const s = document.createElement("script");
     s.src = ENDPOINT.replace(/\/_dq\/e$/, "/_dq/v.js");

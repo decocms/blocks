@@ -49,6 +49,29 @@ export interface AnalyticsClientOptions {
   hash?: boolean;
   /** Collect on a development host too (localhost, private ranges). */
   dev?: boolean;
+  /**
+   * For an app whose addresses hold ids or names (`/orders/123`): the path to send instead of the
+   * page's own, such as `/orders/:id`. Pages then group by it. With it set, nothing else of the
+   * address is sent: no query (so no campaign parameters), only the origin of a referrer from
+   * another site, no site search term and no heatmap view mode. If it throws, or returns anything
+   * but a non-empty string, the path is `/`.
+   *
+   * It does not cover what is read from the page itself. Leave these out if that is private too:
+   * - `errors` and `captureException` (with or without the module): messages, file names and
+   *   stacks, which can hold the page's address;
+   * - `engagement`: the targets of outbound links and downloads;
+   * - `click`: ids and classes of elements;
+   * - `heatmap`: ids and names of sections and elements;
+   * - `track`: whatever you pass to it.
+   *
+   * An external tag on the same page starts first and sends its page view with the real address;
+   * one from before this option ignores it for good. Use one or the other, not both.
+   *
+   * If the browser refuses the last request, `sendBeacon` takes it. It can't set a referrer policy,
+   * so on a page with `Referrer-Policy: unsafe-url`, or with a collector on the page's own origin,
+   * its `Referer` header still carries the address.
+   */
+  path?: (pathname: string) => string;
   /** Heatmap module: share of page views it samples, 0 to 1. */
   heatmapRate?: number;
   /** Errors module: cross-origin script hosts that count as the site's own. */
@@ -135,6 +158,15 @@ export async function startAnalytics(
     if (w.__dqBooted) {
       // The tag booted first: its API is the client, so the arms go through it.
       if (typeof w.__dq?.track !== "function") return null;
+      if (options.path) {
+        if (!w.__dq.path) {
+          console.warn(
+            "[decocms/blocks] analytics: another tag started first on this page. It sent the real " +
+              "address before `path` was set, and an older one ignores `path`: remove that tag.",
+          );
+        }
+        w.__dq.path = options.path;
+      }
       for (const name of Object.keys(arms)) w.__dq.setExperiment?.(name, arms[name]);
       return w.__dq;
     }
@@ -160,6 +192,7 @@ export async function startAnalytics(
       page,
       // A signed key and its collector go together: a field left on the page can't split them.
       kind === "public" ? { k: options.key, e: options.endpoint ?? HOSTED_ENDPOINT } : {},
+      options.path ? { path: options.path } : {},
       // The page's own map (another script's tests) is kept; on a name both carry, the arm the
       // page rendered wins. Set before core boots, so the first page view carries it.
       Object.keys(arms).length ? { x: { ...(page.x as object), ...arms } } : {},
