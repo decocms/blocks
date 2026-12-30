@@ -312,6 +312,94 @@ describe("createAnalytics", () => {
   });
 });
 
+describe("path: an app whose addresses hold ids", () => {
+  const SECRET = "s3cr3t-id";
+  const toTemplate = (p: string) => p.replace(/^\/orders\/[^/]+/, "/orders/:id");
+  const url = "https://collector.example/_dq/e?path";
+  const mine = () => posts.filter((p) => p.url === url);
+  const from = (referrer: string) =>
+    Object.defineProperty(document, "referrer", { value: referrer, configurable: true });
+  beforeEach(() => {
+    vi.stubGlobal("PerformanceObserver", undefined);
+    vi.spyOn(performance, "getEntriesByName").mockReturnValue([{ startTime: 5 }] as never);
+    history.replaceState({}, "", `/orders/${SECRET}?utm_source=${SECRET}&q=${SECRET}#${SECRET}`);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (document as unknown as Record<string, unknown>).referrer;
+    history.replaceState({}, "", "/");
+  });
+
+  it("sends only the mapped path, on every event and from every page, up to the last batch", async () => {
+    from(`${location.origin}/orders/${SECRET}/items?q=${SECRET}`);
+    const api = await start({
+      endpoint: url,
+      path: toTemplate,
+      modules: ["vitals", "heatmap"],
+    });
+    api!.track("order_paid", { items: 2 });
+    history.pushState({}, "", `/orders/${SECRET}-2`);
+    window.dispatchEvent(new Event("pagehide"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const sent = mine().flatMap((p) => p.body.events);
+    expect(sent.map((e) => e[WIRE.name])).toEqual(
+      expect.arrayContaining(["$pageview", "order_paid", "$vitals"]),
+    );
+    for (const e of sent) {
+      expect(e[WIRE.path]).toBe("/orders/:id");
+      expect(e[WIRE.referrer]).toBe(`${location.origin}/orders/:id/items`);
+      expect(e[WIRE.utm]).toBeUndefined();
+    }
+    expect(JSON.stringify(mine())).not.toContain(SECRET);
+  });
+
+  it("without it, the address goes out as always", async () => {
+    from("https://news.example/story?id=1");
+    await start({ endpoint: url });
+    expect(mine()[0].body.events[0]).toMatchObject({
+      [WIRE.path]: `/orders/${SECRET}`,
+      [WIRE.referrer]: "https://news.example/story?id=1",
+      [WIRE.utm]: { source: SECRET },
+    });
+  });
+
+  it.each([
+    [`https://news.example/${SECRET}?q=${SECRET}`, "https://news.example/"],
+    [`android-app://${SECRET}/`, undefined],
+    [SECRET, undefined],
+  ])("of another site's referrer keeps only the origin: %s", async (referrer, expected) => {
+    from(referrer);
+    await start({ endpoint: url, path: toTemplate });
+    expect(mine()[0].body.events[0][WIRE.referrer]).toBe(expected);
+  });
+
+  it("says / when the function throws, never the real path", async () => {
+    await start({
+      endpoint: url,
+      path: () => {
+        throw new Error("no");
+      },
+    });
+    expect(mine()[0].body.events[0][WIRE.path]).toBe("/");
+    expect(JSON.stringify(mine())).not.toContain(SECRET);
+  });
+
+  it("does not open heatmap view mode, which shows Studio the page's address and text", async () => {
+    history.replaceState({}, "", `/orders/${SECRET}?dq_view=1`);
+    vi.stubGlobal("opener", {});
+    await start({ endpoint: url, path: toTemplate });
+    expect(document.querySelector('script[src*="_dq/v.js"]')).toBeNull();
+    expect(mine()[0].body.events[0][WIRE.path]).toBe("/orders/:id");
+  });
+
+  it("reaches a tag that booted first", async () => {
+    w.__dqBooted = true;
+    w.__dq = { track: vi.fn() };
+    await start({ path: toTemplate });
+    expect(w.__dq.path).toBe(toTemplate);
+  });
+});
+
 describe("the last batch, when the page is hidden", () => {
   const CROSS = "https://collector.example/_dq/e";
   /** The names `sendBeacon` carried, per call; `ok` is what it answers. */

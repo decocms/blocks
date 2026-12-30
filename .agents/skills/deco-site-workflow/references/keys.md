@@ -53,6 +53,8 @@ real terminal (`CLAUDECODE`, `AI_AGENT`, `CURSOR_AGENT` and similar variables).
    export const analytics = createAnalytics({ publicKey: "<the site's public key>" });
    ```
 
+   Addresses with an id or a name in them (`/orders/123`)? Pass `path: (pathname) => "/orders/:id"`, which returns the path to send. The query and the rest of the address then stay in the browser.
+
 2. Allow the site's hosts in the deco Editor, Settings, Site data. Browser data from other hosts is refused.
 3. See the data: [`deco telemetry`](./telemetry.md).
 

@@ -49,6 +49,17 @@ export interface AnalyticsClientOptions {
   hash?: boolean;
   /** Collect on a development host too (localhost, private ranges). */
   dev?: boolean;
+  /**
+   * For an app whose addresses hold ids or names (`/orders/123`): the path to send instead of the
+   * page's own, such as `/orders/:id`. Pages then group by it. With it set, nothing else of the
+   * address is sent: no query (so no campaign parameters), only the origin of a referrer from
+   * another site, and no heatmap view mode. If it throws, the path is `/`.
+   *
+   * It covers every event's path, not what a module reads from the page: `errors` sends messages,
+   * file names and stacks, and `engagement` sends link targets and search terms. Leave those two
+   * out if that text is private too.
+   */
+  path?: (pathname: string) => string;
   /** Heatmap module: share of page views it samples, 0 to 1. */
   heatmapRate?: number;
   /** Errors module: cross-origin script hosts that count as the site's own. */
@@ -135,6 +146,7 @@ export async function startAnalytics(
     if (w.__dqBooted) {
       // The tag booted first: its API is the client, so the arms go through it.
       if (typeof w.__dq?.track !== "function") return null;
+      if (options.path) w.__dq.path = options.path;
       for (const name of Object.keys(arms)) w.__dq.setExperiment?.(name, arms[name]);
       return w.__dq;
     }
@@ -160,6 +172,7 @@ export async function startAnalytics(
       page,
       // A signed key and its collector go together: a field left on the page can't split them.
       kind === "public" ? { k: options.key, e: options.endpoint ?? HOSTED_ENDPOINT } : {},
+      options.path ? { path: options.path } : {},
       // The page's own map (another script's tests) is kept; on a name both carry, the arm the
       // page rendered wins. Set before core boots, so the first page view carries it.
       Object.keys(arms).length ? { x: { ...(page.x as object), ...arms } } : {},
