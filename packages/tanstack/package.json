@@ -91,7 +91,7 @@
 		"@tanstack/react-router": ">=1.166.0",
 		"@tanstack/react-start": ">=1.166.0",
 		"react": "^19.0.0",
-		"vite": ">=7.0.0",
+		"vite": ">=7.3.8 <8 || >=8.1.7 <8.2 || >=8.2.5 <8.3 || >=8.3.7",
 		"react-dom": "^19.0.0"
 	},
 	"peerDependenciesMeta": {
@@ -111,7 +111,7 @@
 		"esbuild": "^0.28.2",
 		"react": "19.2.9",
 		"react-dom": "19.2.9",
-		"vite": "^8.0.1"
+		"vite": "^8.4.4"
 	},
 	"publishConfig": {
 		"registry": "https://registry.npmjs.org",
