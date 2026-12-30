@@ -50,6 +50,11 @@
 			"source": "./src/react/index.ts",
 			"default": "./dist/react/index.js"
 		},
+		"./redirects-kv": {
+			"types": "./dist/redirectsKv/index.d.ts",
+			"source": "./src/redirectsKv/index.ts",
+			"default": "./dist/redirectsKv/index.js"
+		},
 		"./vite": {
 			"types": "./dist/vite/index.d.ts",
 			"source": "./src/vite/index.ts",
