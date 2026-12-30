@@ -54,6 +54,9 @@ answers "is that variable really set in production?".
 - **Report P90.** It is what sits against the limit. P50 flatters; P999 is noisy.
 - **Read memory, CPU and wall time together.** High wall with low CPU is waiting on I/O.
   High CPU with low wall is computing. A story that fits two of them often fails the third.
+  On a v8 site with telemetry on, wall time also includes up to 2.5 s after the response, while
+  the SDK holds its batch: that is not I/O. For latency read `http.server.request.duration` or
+  `cloudflare.response.time_to_first_byte_ms`.
 - **Exclude the rollout** (5 to 10 minutes after the deploy, when two versions mix).
 - **Compare windows of similar traffic** (check `sum { requests }`), take the median across
   5-minute buckets, and state how many buckets you used.
