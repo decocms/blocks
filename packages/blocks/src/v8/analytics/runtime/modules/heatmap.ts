@@ -14,7 +14,7 @@
  *      getComputedStyle for the fixed/sticky flag, sibling counts. Read in the CAPTURE phase,
  *      before the site's own handlers have mutated anything, so the layout read finds a clean
  *      layout instead of forcing one. No serialisation.
- *    - scroll (passive): at most one rAF per frame; `scrollHeight` at most once a second.
+ *    - scroll (capture, passive): at most one rAF per frame; `scrollHeight` at most once a second.
  *    - sections: one IntersectionObserver, callbacks off the input path.
  *  Every handler is wrapped: a failure here means "heatmap stopped", never "the page broke".
  *
@@ -56,7 +56,8 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
     sent = "",
     sentAm = 0;
   // Clicks awaiting a dead-click verdict. ANY reaction clears all of them: one DOM mutation, a
-  // scroll, a route change or focus moving into a text field answers every click before it.
+  // scroll (the page or any element in it), a route change or focus moving into a text field answers
+  // every click before it.
   const pending = new Set<any>();
   const react = () => {
     pending.clear();
@@ -332,17 +333,24 @@ window.__dqRegister?.((enqueue, cfg: Record<string, any>, onFinal, onRoute) => {
     { capture: true, passive: true },
   );
 
-  listen("scroll", () => {
-    poke();
-    react();
-    if (on && !raf)
-      raf = requestAnimationFrame(
-        guard(() => {
-          raf = 0;
-          on && tick();
-        }),
-      );
-  });
+  // Captured, because an element's scroll does not bubble: a carousel arrow answers by scrolling
+  // its track, with no DOM mutation. Only the page's own scroll is visitor input and moves the view.
+  listen(
+    "scroll",
+    (e: Event) => {
+      react();
+      if (e.target != d) return;
+      poke();
+      if (on && !raf)
+        raf = requestAnimationFrame(
+          guard(() => {
+            raf = 0;
+            on && tick();
+          }),
+        );
+    },
+    { capture: true, passive: true },
+  );
   for (const t of ["pointerdown", "pointermove", "keydown", "touchstart"]) listen(t, poke);
   listen("visibilitychange", () => on && tick(), {}, d);
   // `matches` throws on a non-Element target; `guard` makes that a no-op.
