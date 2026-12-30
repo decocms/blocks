@@ -43,7 +43,14 @@ export const LIMITS = {
   itemIds: 20,
   itemIdLen: 64,
   transactionIdLen: 64, // order ids run longer than a prop key
-  flushMs: 10_000,
+  // How long a non-first event may wait for company. The first event of a page load and
+  // `urgent` ones (purchase) go out at once; everything else rides this timer, the page ending,
+  // or `eventsPerBatch`. Measured on the fleet (2026-12), at 10 s the collector averaged 2.4
+  // events per request and ~4.9 requests per page view, because any view lasting a minute while
+  // events trickle in (list impressions, errors, experiment clicks) paid one request per tick.
+  // Unload is unaffected: visibilitychange/pagehide drain the whole queue, so this only bounds how
+  // old an event can be if the browser dies without either.
+  flushMs: 30_000,
 } as const;
 
 /** `_trunc` is `LowCardinality(String)`. A free-text flag would rebuild the cardinality
