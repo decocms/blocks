@@ -20,11 +20,13 @@
  */
 
 import {
-  clearInvokeHandlers,
+  clearAppServerOnlyKeys,
   markAppServerOnlyKeys,
   registerInvokeHandlers,
+  unregisterInvokeHandler,
 } from "../admin/invoke";
 import {
+  getRegisteredCommerceLoader,
   registerSections,
   registerCommerceLoaders,
   unregisterCommerceLoader,
@@ -87,14 +89,53 @@ const appMiddlewares: Array<{
 }> = [];
 
 /**
- * Keys this module wrote into the commerce-loaders map. Tracked so hot-reload
- * can wipe app-owned entries without touching site-local registrations.
+ * Invoke keys this module added to the handler registry (first-wins, so a key
+ * a site registered first is never ours). Re-init removes only these, so site
+ * handlers registered with registerInvokeHandlers() survive it (blocks#866).
  */
-const appCommerceLoaderKeys = new Set<string>();
+const appInvokeKeys = new Set<string>();
+
+function clearAppInvokeHandlers() {
+  for (const key of appInvokeKeys) unregisterInvokeHandler(key);
+  appInvokeKeys.clear();
+  clearAppServerOnlyKeys();
+}
+
+/**
+ * Commerce loaders this module wrote, with the exact function written, so
+ * re-init can tell an app-owned entry from one a site has overridden since
+ * (registerCommerceLoaders is last-wins).
+ */
+const appCommerceLoaders = new Map<string, unknown>();
+
+/**
+ * Keys a site overrode after setupApps registered them. setupApps never deletes
+ * or re-registers these, so the site's loader keeps winning across re-inits
+ * (blocks#866).
+ */
+const siteOverriddenCommerceKeys = new Set<string>();
 
 function clearAppCommerceLoaders() {
-  for (const key of appCommerceLoaderKeys) unregisterCommerceLoader(key);
-  appCommerceLoaderKeys.clear();
+  for (const [key, fn] of appCommerceLoaders) {
+    if (getRegisteredCommerceLoader(key) === fn) {
+      unregisterCommerceLoader(key);
+    } else {
+      siteOverriddenCommerceKeys.add(key);
+    }
+  }
+  appCommerceLoaders.clear();
+  // A key the site has since removed is no longer an override.
+  for (const key of siteOverriddenCommerceKeys) {
+    if (getRegisteredCommerceLoader(key) === undefined) {
+      siteOverriddenCommerceKeys.delete(key);
+    }
+  }
+}
+
+function registerAppInvokeHandlers(
+  handlers: Record<string, (props: any, req: Request) => Promise<any>>,
+) {
+  for (const key of registerInvokeHandlers(handlers)) appInvokeKeys.add(key);
 }
 
 function registerAppState(name: string, state: unknown) {
@@ -174,8 +215,9 @@ function flattenDependencies(apps: AppDefinition[]): AppDefinition[] {
 
 /**
  * Register handlers into the commerce-loaders map used by the CMS resolve path
- * (src/cms/resolve.ts). Tracks the keys so clearAppCommerceLoaders() can revert
- * them on hot-reload without clobbering site-registered loaders.
+ * (src/cms/resolve.ts). Tracks what it wrote so clearAppCommerceLoaders() can
+ * revert it on re-init without clobbering loaders a site registered or
+ * overrode. Keys a site overrode are skipped.
  *
  * CommerceLoader receives `(props)` only. The admin invoke path passes
  * `(props, req)`; here `req` is undefined. Handlers that need `req` should
@@ -186,10 +228,12 @@ function registerAppCommerceHandlers(
 ) {
   const entries: Record<string, (props: any) => Promise<any>> = {};
   for (const [key, handler] of Object.entries(handlers)) {
-    entries[key] = (props: any) => handler(props, undefined as unknown as Request);
-    appCommerceLoaderKeys.add(key);
+    if (siteOverriddenCommerceKeys.has(key)) continue;
+    const loader = (props: any) => handler(props, undefined as unknown as Request);
+    entries[key] = loader;
+    appCommerceLoaders.set(key, loader);
   }
-  registerCommerceLoaders(entries);
+  if (Object.keys(entries).length > 0) registerCommerceLoaders(entries);
 }
 
 // ---------------------------------------------------------------------------
@@ -208,8 +252,11 @@ export async function setupApps(
   if (typeof document !== "undefined") return; // server-only
 
   // Clear previous registrations (safe for hot-reload via onChange)
+  // Only app-owned entries are removed: handlers and loaders the site
+  // registered after autoconfigApps() must survive the per-isolate
+  // reconfigureAppsOnce() (blocks#866).
   clearRegistrations();
-  clearInvokeHandlers();
+  clearAppInvokeHandlers();
   clearAppCommerceLoaders();
 
   for (const app of flattenDependencies(apps as AppDefinition[])) {
@@ -233,7 +280,7 @@ export async function setupApps(
       markAppServerOnlyKeys(
         Object.keys(appWithHandlers.handlers).filter(isServerOnly),
       );
-      registerInvokeHandlers(appWithHandlers.handlers);
+      registerAppInvokeHandlers(appWithHandlers.handlers);
       registerAppCommerceHandlers(appWithHandlers.handlers);
     }
 
@@ -267,7 +314,7 @@ export async function setupApps(
           }
           const handler = (props: any, req: Request) =>
             (fn as Function)(props, req);
-          registerInvokeHandlers({
+          registerAppInvokeHandlers({
             [key]: handler,
             [`${key}.ts`]: handler,
           });

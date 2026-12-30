@@ -129,6 +129,7 @@ export {
   extractSeoFromSections,
   getAsyncRenderingConfig,
   getDeferredRawProps,
+  getRegisteredCommerceLoader,
   isBot,
   isDeferred,
   isEagerRequest,
