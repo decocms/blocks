@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readShared, SHARED_CACHE_TIMEOUT_MS } from "./sharedRead";
+import { readShared, SHARED_CACHE_TIMEOUT_MS, sharedEntry } from "./sharedRead";
 
 /** A data center's `caches.default`. Ignores `max-age`, so the age check is the module's own. */
 function fakeCache() {
@@ -13,7 +13,13 @@ function fakeCache() {
   };
 }
 
-beforeEach(() => {
+const secret = "site-secret";
+
+beforeEach(async () => {
+  // `crypto.subtle` runs on real time: have the address ready before the clock is fake.
+  vi.stubGlobal("caches", { default: fakeCache() });
+  await sharedEntry(["site", "k"], secret);
+  vi.unstubAllGlobals();
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -21,7 +27,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const opts = (load: () => Promise<string | null>) => ({ key: ["site", "k"], ttlMs: 20_000, load });
+const opts = (load: () => Promise<string | null>) => ({
+  key: ["site", "k"],
+  secret,
+  ttlMs: 20_000,
+  load,
+});
 
 describe("readShared", () => {
   it("one load serves every caller until the copy expires", async () => {
@@ -50,8 +61,34 @@ describe("readShared", () => {
     const cache = fakeCache();
     vi.stubGlobal("caches", { default: cache });
     for (const key of [["a", "k"], ["b", "k"], ["a/k"], ["a", "k?x=1"], ["", "k"]])
-      await readShared({ key, ttlMs: 1_000, load: async () => "v" });
+      await readShared({ key, secret, ttlMs: 1_000, load: async () => "v" });
     expect(cache.store.size).toBe(5);
+  });
+
+  it("the address depends on the secret and does not reveal the name", async () => {
+    const cache = fakeCache();
+    vi.stubGlobal("caches", { default: cache });
+    await readShared(opts(async () => "v"));
+    const other = vi.fn(async () => "w");
+    expect(await readShared({ ...opts(other), secret: "another-secret" })).toEqual({ value: "w" });
+    expect(cache.store.size).toBe(2);
+    for (const url of cache.store.keys()) expect(url).toMatch(/\/[0-9a-f]{64}$/);
+  });
+
+  it("without a secret goes to load and never touches the cache", async () => {
+    const cache = fakeCache();
+    vi.stubGlobal("caches", { default: cache });
+    for (const none of [undefined, "", 1])
+      expect(await readShared({ ...opts(async () => "v"), secret: none })).toEqual({ value: "v" });
+    expect(cache.match).not.toHaveBeenCalled();
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it("ignores a copy dated in the future", async () => {
+    vi.stubGlobal("caches", { default: fakeCache() });
+    await readShared(opts(async () => "v1"));
+    vi.setSystemTime(Date.now() - 5_000);
+    expect(await readShared(opts(async () => "v2"))).toEqual({ value: "v2" });
   });
 
   it("a failed load throws and is not shared", async () => {

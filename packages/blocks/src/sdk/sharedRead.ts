@@ -11,6 +11,10 @@
  * settles only while the request that created it is alive. So isolates that find
  * the copy expired at the same moment each read the store; that is expected.
  *
+ * Workers of different sites can run on one zone, and a zone has one cache. So the
+ * address of a copy is an HMAC under a secret of the site: without the secret, a
+ * Worker can compute neither the address to read nor the one to write.
+ *
  * Where the Cache API does nothing (`*.workers.dev`) or is missing (Node), every
  * call goes to `load`. `allowLoad` is how a caller that asks more often than it
  * wants to pay for keeps its own ceiling.
@@ -24,15 +28,20 @@ const KEY_ORIGIN = "https://deco-shared-read.internal/";
 const READ_AT_HEADER = "x-deco-read-at";
 const MISSING_HEADER = "x-deco-missing";
 
-interface CacheLike {
+/** Env var with the secret that hides the addresses: one per site, provisioned with it. */
+export const SHARED_SECRET_ENV = "DECO_SITE_TOKEN";
+
+export interface CacheLike {
   match(key: string): Promise<Response | undefined>;
   put(key: string, response: Response): Promise<void>;
 }
 
 export interface SharedReadOptions {
-  /** Names the value. Workers on one zone share the cache, so it must say whose
-   *  value it is (site, then key). `null` when the caller can't say: no sharing. */
+  /** Names the value: whose it is (site), then which one. `null` when the caller
+   *  can't say: no sharing. */
   key: readonly string[] | null;
+  /** The site's `SHARED_SECRET_ENV`. Not a non-empty string: no sharing. */
+  secret: unknown;
   /** How long the data center's copy is used. */
   ttlMs: number;
   /** Reads the store. A throw reaches the caller and is never shared. */
@@ -43,9 +52,49 @@ export interface SharedReadOptions {
   waitUntil?: (promise: Promise<unknown>) => void;
 }
 
-function defaultCache(): CacheLike | null {
+/** Addresses already computed, so a request doesn't pay the HMAC again. Finished values
+ *  only. Bounded: the A/B config has one key per hostname. */
+const addresses = new Map<string, string>();
+const MAX_ADDRESSES = 200;
+
+export interface SharedEntry {
+  cache: CacheLike;
+  url: string;
+}
+
+/** The data center's cache and the address of `key` in it; `null`: can't be shared.
+ *  A promise only the first time an address is computed. */
+export function sharedEntry(
+  key: readonly string[] | null,
+  secret: unknown,
+): SharedEntry | null | Promise<SharedEntry> {
+  if (!key || typeof secret !== "string" || secret === "") return null;
   if (typeof caches === "undefined") return null;
-  return (caches as unknown as { default?: CacheLike }).default ?? null;
+  const cache = (caches as unknown as { default?: CacheLike }).default;
+  if (!cache) return null;
+  const name = `deco-shared-read/${key.map(encodeURIComponent).join("/")}`;
+  const id = `${secret} ${name}`;
+  const known = addresses.get(id);
+  if (known) return { cache, url: known };
+  return address(secret, name).then((url) => {
+    if (addresses.size >= MAX_ADDRESSES) addresses.clear();
+    addresses.set(id, url);
+    return { cache, url };
+  });
+}
+
+async function address(secret: string, name: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const hmacKey = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, encoder.encode(name)));
+  const hex = Array.from(mac, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return KEY_ORIGIN + hex;
 }
 
 /** Whether `promise` settled in time, and with what. A failure is settled, with nothing. */
@@ -75,7 +124,8 @@ async function readCopy(
   // Checked here too: `max-age` has whole seconds, and a zone may rewrite it.
   const age = Date.now() - Number(hit.headers.get(READ_AT_HEADER));
   const text = await hit.text();
-  if (!(age < ttlMs)) return undefined;
+  // A date in the future would otherwise stay fresh until it came.
+  if (!(age >= 0 && age < ttlMs)) return undefined;
   return { value: hit.headers.has(MISSING_HEADER) ? null : text };
 }
 
@@ -86,11 +136,12 @@ async function readCopy(
 export async function readShared(
   options: SharedReadOptions,
 ): Promise<{ value: string | null } | undefined> {
-  const { key, ttlMs, load, allowLoad = true, waitUntil } = options;
-  const cache = key && defaultCache();
-  const url = key ? KEY_ORIGIN + key.map(encodeURIComponent).join("/") : "";
+  const { key, secret, ttlMs, load, allowLoad = true, waitUntil } = options;
+  const found = sharedEntry(key, secret);
+  // No extra turn when there is nothing to compute: callers count on `load` starting now.
+  const entry = found instanceof Promise ? await found : found;
 
-  const copy = cache ? await bounded(readCopy(cache, url, ttlMs)) : undefined;
+  const copy = entry ? await bounded(readCopy(entry.cache, entry.url, ttlMs)) : undefined;
   if (copy?.value) return copy.value;
   if (!allowLoad) return undefined;
 
@@ -98,14 +149,16 @@ export async function readShared(
   const readAt = Date.now();
   const value = await load();
   // A cache that just hung is not asked to write: the caller would wait again.
-  if (cache && copy?.inTime) {
+  if (entry && copy?.inTime) {
     const headers = new Headers({
       "cache-control": `public, max-age=${Math.ceil(ttlMs / 1000)}`,
       [READ_AT_HEADER]: String(readAt),
     });
     if (value === null) headers.set(MISSING_HEADER, "1");
     const write = bounded(
-      Promise.resolve().then(() => cache.put(url, new Response(value ?? "", { headers }))),
+      Promise.resolve().then(() =>
+        entry.cache.put(entry.url, new Response(value ?? "", { headers })),
+      ),
     );
     if (waitUntil) waitUntil(write);
     else await write;

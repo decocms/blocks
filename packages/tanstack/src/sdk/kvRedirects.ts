@@ -26,7 +26,7 @@ import {
 } from "@decocms/blocks/cms";
 import { normalizePath, type Redirect, selectExactRedirect } from "@decocms/blocks/sdk/redirects";
 import { readShared, SHARED_CACHE_TIMEOUT_MS } from "@decocms/blocks/sdk/sharedRead";
-import { getFastDeployKV, POLL_CACHE_TTL_S, sharedKey } from "./kvHydration";
+import { getFastDeployKV, POLL_CACHE_TTL_S, sharedName } from "./kvHydration";
 
 /**
  * How long a lookup (hit OR miss) is trusted inside one isolate.
@@ -134,7 +134,7 @@ async function redirectIndex(
     kvReadAt: previous?.kvReadAt ?? 0,
   };
   const pending = readShared({
-    key: sharedKey(env, redirectIndexKey(id)),
+    ...sharedName(env, redirectIndexKey(id)),
     ttlMs: TTL_MS,
     allowLoad: now - entry.kvReadAt >= TTL_MS,
     load: () => {

@@ -184,7 +184,7 @@ describe("lookupExactRedirect — index shared by the data center", () => {
       },
     });
     const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
-    const env = { ...enabled(kv), DECO_SITE_NAME: "store" };
+    const env = { ...enabled(kv), DECO_SITE_NAME: "store", DECO_SITE_TOKEN: "s" };
     await lookupExactRedirect(env, "/p/1");
     clearRedirectCache(); // another isolate of the same data center
     await lookupExactRedirect(env, "/p/2");
@@ -203,7 +203,7 @@ describe("lookupExactRedirect — index shared by the data center", () => {
     });
     const kv = makeKV({ [`index:redirects:${ID}`]: "[]" });
     const waitUntil = vi.fn();
-    const env = { ...enabled(kv), DECO_SITE_NAME: "store" };
+    const env = { ...enabled(kv), DECO_SITE_NAME: "store", DECO_SITE_TOKEN: "s" };
     // No timer advances: it would never resolve if it awaited the write.
     expect(await lookupExactRedirect(env, "/p/1", "GET", { waitUntil })).toBeNull();
     expect(waitUntil).toHaveBeenCalledTimes(1);

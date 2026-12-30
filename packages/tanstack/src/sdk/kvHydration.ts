@@ -25,17 +25,24 @@
  * `DecofileProvider` pattern from the deco-cx/deco Fresh runtime.
  */
 
-import type { KVNamespace } from "@decocms/blocks/cms";
+import type { BlockSnapshot, KVNamespace } from "@decocms/blocks/cms";
 import {
   DEPLOYMENT_ID_ENV,
   getDeploymentId,
   getRevision,
   revisionKey,
   setBlocks,
+  snapshotKey,
 } from "@decocms/blocks/cms";
 import { setSpanAttribute } from "@decocms/blocks/sdk/observability";
-import { readShared, SHARED_CACHE_TIMEOUT_MS } from "@decocms/blocks/sdk/sharedRead";
+import {
+  readShared,
+  SHARED_CACHE_TIMEOUT_MS,
+  SHARED_SECRET_ENV,
+  sharedEntry,
+} from "@decocms/blocks/sdk/sharedRead";
 import { KVBlockSource } from "../cms/kvBlockSource";
+import { readSnapshotCopy, writeSnapshotCopy } from "./sharedSnapshot";
 
 /**
  * Default for how often (ms) one isolate may read `index:revision:<id>` and
@@ -123,6 +130,9 @@ const G = globalThis as unknown as {
      *  when it was last tried. */
     kvPendingRevision?: string;
     kvPendingAt?: number;
+    /** Revisions this isolate has served and left, or that KV contradicted, newest
+     *  last: a shared copy of these may be late. */
+    kvLeftRevisions?: string[];
     dataVersion?: string | null;
     dataVersionAt?: number;
     dataVersionReadAt?: number;
@@ -261,7 +271,7 @@ export function ensureBlocksHydrated(env: Env, ctx?: ExecutionContextLike): Prom
     // decofile for the isolate's entire life.
     let fatal: Error | null = null;
     try {
-      const snapshot = await new KVBlockSource(kv, deploymentId).loadSnapshot();
+      const snapshot = await loadColdSnapshot(kv, deploymentId, env, ctx);
       // Dropped as stale while reading: the load that replaced it owns the
       // decofile now, and this snapshot may be an older revision than its.
       if (G.__deco!.kvHydrationStartedAt !== startedAt) return;
@@ -326,13 +336,68 @@ function waitOrRestart(
 }
 
 /**
- * The shared cache key of one of this site's values. Workers on one zone share the
- * cache, so a Worker that does not say which site it is (`DECO_SITE_NAME`) shares
- * nothing. Two Workers with the same site name must bind the same `DECO_KV`.
+ * What names one of this site's shared values. Workers on one zone share the cache, so
+ * a Worker without a site name (`DECO_SITE_NAME`) or the site's secret shares nothing.
+ * Two Workers with the same name and secret must bind the same `DECO_KV`.
  */
-export function sharedKey(env: Env, key: string): string[] | null {
+export function sharedName(env: Env, key: string): { key: string[] | null; secret: unknown } {
   const site = env.DECO_SITE_NAME;
-  return typeof site === "string" && site !== "" ? [site, key] : null;
+  return {
+    key: typeof site === "string" && site !== "" ? [site, key] : null,
+    secret: env[SHARED_SECRET_ENV],
+  };
+}
+
+/** The shared copy of the snapshot of `revision`, or `null` when it can't be shared. */
+function snapshotEntry(env: Env, deploymentId: string, revision: string) {
+  const { key, secret } = sharedName(env, snapshotKey(deploymentId));
+  return sharedEntry(key && [...key, revision], secret);
+}
+
+/** The snapshot of `revision`: the data center's copy, else KV, which leaves a copy. */
+async function loadRevision(
+  source: KVBlockSource,
+  deploymentId: string,
+  revision: string,
+  env: Env,
+  ctx?: ExecutionContextLike,
+  options?: { cacheTtl?: number },
+): Promise<BlockSnapshot | null> {
+  const entry = await snapshotEntry(env, deploymentId, revision);
+  const raw = entry && (await readSnapshotCopy(entry, revision));
+  if (raw) return { blocks: source.parse(raw), revision };
+  return source.loadSnapshot({
+    ...options,
+    expected: revision,
+    // Only with `waitUntil`: no request waits for the write.
+    onExpected: (text) => {
+      if (entry && ctx?.waitUntil) ctx.waitUntil(writeSnapshotCopy(entry, text));
+    },
+  });
+}
+
+async function loadColdSnapshot(
+  kv: KVNamespace,
+  deploymentId: string,
+  env: Env,
+  ctx?: ExecutionContextLike,
+): Promise<BlockSnapshot | null> {
+  const source = new KVBlockSource(kv, deploymentId);
+  const name = sharedName(env, revisionKey(deploymentId));
+  if (!(await sharedEntry(name.key, name.secret))) return source.loadSnapshot();
+  const now = Date.now();
+  const read = await readShared({
+    ...name,
+    ttlMs: SHARED_TTL_MS,
+    load: () => {
+      G.__deco!.kvRevisionReadAt = now;
+      return source.getRevision({ cacheTtl: POLL_CACHE_TTL_S });
+    },
+    waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined,
+  });
+  return read?.value
+    ? loadRevision(source, deploymentId, read.value, env, ctx)
+    : source.loadSnapshot();
 }
 
 /**
@@ -355,11 +420,20 @@ export function maybePollRevision(env: Env, ctx?: ExecutionContextLike): void {
   const deploymentId = getDeploymentId(env);
   if (!deploymentId) return; // bundled-only; nothing to poll
 
-  const poll = pollRevisionOnce(kv, deploymentId, env, pollMs);
+  const poll = pollRevisionOnce(kv, deploymentId, env, pollMs, ctx);
   // Prefer waitUntil so the work outlives the response; fall back to a
   // fire-and-forget promise (dev / tests) with its rejection swallowed.
   if (ctx?.waitUntil) ctx.waitUntil(poll);
   else void poll.catch(() => {});
+}
+
+/** A late copy is at most about a minute old: more publishes than this don't fit in it. */
+const MAX_LEFT_REVISIONS = 20;
+
+function leaveRevision(revision: string | null | undefined): void {
+  const left = G.__deco!.kvLeftRevisions ?? [];
+  if (!revision || left.includes(revision)) return;
+  G.__deco!.kvLeftRevisions = [...left, revision].slice(-MAX_LEFT_REVISIONS);
 }
 
 async function pollRevisionOnce(
@@ -367,13 +441,14 @@ async function pollRevisionOnce(
   deploymentId: string,
   env: Env,
   pollMs: number,
+  ctx?: ExecutionContextLike,
 ): Promise<void> {
   const d = G.__deco!;
   const now = Date.now();
   try {
     const source = new KVBlockSource(kv, deploymentId);
     const read = await readShared({
-      key: sharedKey(env, revisionKey(deploymentId)),
+      ...sharedName(env, revisionKey(deploymentId)),
       ttlMs: SHARED_TTL_MS,
       allowLoad: now - (d.kvRevisionReadAt ?? 0) >= pollMs,
       load: () => {
@@ -391,11 +466,20 @@ async function pollRevisionOnce(
     d.kvPendingRevision = remoteRevision;
     d.kvPendingAt = now;
 
-    const snapshot = await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S });
+    // Back to a revision already left: a rollback, or a shared copy that is late. Only KV
+    // can tell, so the content comes from there.
+    const snapshot = d.kvLeftRevisions?.includes(remoteRevision)
+      ? await source.loadSnapshot({ cacheTtl: POLL_CACHE_TTL_S })
+      : await loadRevision(source, deploymentId, remoteRevision, env, ctx, {
+          cacheTtl: POLL_CACHE_TTL_S,
+        });
     if (!snapshot) return;
     if (snapshot.revision === remoteRevision) d.kvPendingRevision = undefined;
+    // KV holds something else: it is the one to ask about this revision.
+    else leaveRevision(remoteRevision);
     // Already what is in memory: swapping it would only drop derived caches.
     if (snapshot.revision === getRevision()) return;
+    leaveRevision(getRevision());
     setBlocks(snapshot.blocks, snapshot.revision);
     console.info(`[CMS/KV] decofile refreshed → revision ${snapshot.revision}`);
   } catch (e) {
@@ -433,7 +517,7 @@ export async function getDataCacheVersion(env: Env, ctx?: ExecutionContextLike):
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
       readShared({
-        key: sharedKey(env, DATA_CACHE_VERSION_KEY),
+        ...sharedName(env, DATA_CACHE_VERSION_KEY),
         ttlMs: SHARED_TTL_MS,
         // Until a first value exists there is none to keep: a request that arrives while
         // another's first read is pending does its own, or it would answer "" and
@@ -478,6 +562,7 @@ export function __resetKvHydrationStateForTests(): void {
   G.__deco!.kvRevisionReadAt = 0;
   G.__deco!.kvPendingRevision = undefined;
   G.__deco!.kvPendingAt = 0;
+  G.__deco!.kvLeftRevisions = undefined;
   G.__deco!.dataVersion = null;
   G.__deco!.dataVersionAt = 0;
   G.__deco!.dataVersionReadAt = 0;
