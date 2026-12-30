@@ -117,11 +117,12 @@ const uuidv7 = (): string => {
 };
 
 /** With `cfg.path`, for a page whose address holds an id or a name. If it throws the event says
- *  "/", never the real path. */
+ *  "/", never the real path; the same for an answer that is not a path. */
 const pathOf = (p: string): string => {
   if (!cfg.path) return p;
   try {
-    return String(cfg.path(p));
+    const to: unknown = cfg.path(p);
+    return typeof to === "string" && to ? to : "/";
   } catch {
     return "/";
   }
@@ -248,6 +249,10 @@ function applyCommand(cmd: Record<string, unknown> | null) {
 
 const payload = (events: QueuedEvent[]) => JSON.stringify({ site: cfg.s, key: cfg.k, events });
 
+/** With `cfg.path`, the `Referer` header must not carry the address either: it is whole on a page with
+ *  `unsafe-url`, and by default on a collector of the page's own origin. */
+const policy = (): ReferrerPolicy | undefined => (cfg.path ? "strict-origin" : undefined);
+
 /** The last chance to deliver, so it does not get to fail quietly.
  *
  *  sendBeacon returns false more often than people expect: over the browser's beacon
@@ -273,6 +278,7 @@ function sendFinal(body: string): void {
       body,
       keepalive: true,
       headers: { "Content-Type": "text/plain" },
+      referrerPolicy: policy(),
     }).catch(() => {});
     log("final via keepalive fetch", body.length);
   } catch (e) {
@@ -293,9 +299,16 @@ const CROSS_ORIGIN = (() => {
  *  or `same-origin` it says `Origin: null` and a site that lists its hosts loses the batch. A CORS
  *  fetch always says the real origin, with no preflight for text/plain. It goes first only where
  *  the browser has `keepalive` (without it the fetch dies with the page), and a refused one (the
- *  64 KB quota) falls back to the beacon. If the batch did arrive, `event_id` dedups it. */
+ *  64 KB quota) falls back to the beacon. If the batch did arrive, `event_id` dedups it.
+ *
+ *  First too with `cfg.path`: `sendBeacon` takes no referrer policy, so its `Referer` follows the
+ *  page's. As a fallback it can still carry the address there. */
 function sendLast(body: string): void {
-  if (!CROSS_ORIGIN || typeof Request !== "function" || !("keepalive" in Request.prototype))
+  if (
+    (!CROSS_ORIGIN && !cfg.path) ||
+    typeof Request !== "function" ||
+    !("keepalive" in Request.prototype)
+  )
     return sendFinal(body);
   try {
     fetch(ENDPOINT, {
@@ -303,6 +316,7 @@ function sendLast(body: string): void {
       body,
       keepalive: true,
       headers: { "Content-Type": "text/plain" },
+      referrerPolicy: policy(),
     }).catch(() => sendFinal(body));
     log("final via cors fetch", body.length);
   } catch {
@@ -329,6 +343,7 @@ function flush(final = false) {
     body: payload(batch),
     keepalive: true,
     headers: { "Content-Type": "text/plain" },
+    referrerPolicy: policy(),
   })
     .then((r) => (r.status === 200 ? r.json() : null))
     .then((cmd) => {

@@ -14,7 +14,7 @@
  */
 import { LIMITS } from "../../shared/contract.ts";
 
-window.__dqRegister?.((enqueue, _api: Record<string, unknown>, onFinal, onRoute) => {
+window.__dqRegister?.((enqueue, api: Record<string, unknown>, onFinal, onRoute) => {
   // ---- scroll ---------------------------------------------------------------
   // One event per page load carrying the DEEPEST point reached, not one per threshold
   // crossed. Four events to communicate a single number is the shape GA4 chose, and the
@@ -104,6 +104,7 @@ window.__dqRegister?.((enqueue, _api: Record<string, unknown>, onFinal, onRoute)
   const SEARCH_PARAMS = ["q", "s", "search", "query", "termo", "busca", "keyword"];
 
   (function searchOnce() {
+    if (api.path) return; // the site keeps its address to itself, and the term is in it
     try {
       const qs = new URLSearchParams(location.search);
       for (const key of SEARCH_PARAMS) {

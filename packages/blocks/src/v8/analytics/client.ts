@@ -53,11 +53,23 @@ export interface AnalyticsClientOptions {
    * For an app whose addresses hold ids or names (`/orders/123`): the path to send instead of the
    * page's own, such as `/orders/:id`. Pages then group by it. With it set, nothing else of the
    * address is sent: no query (so no campaign parameters), only the origin of a referrer from
-   * another site, and no heatmap view mode. If it throws, the path is `/`.
+   * another site, no site search term and no heatmap view mode. If it throws, or returns anything
+   * but a non-empty string, the path is `/`.
    *
-   * It covers every event's path, not what a module reads from the page: `errors` sends messages,
-   * file names and stacks, and `engagement` sends link targets and search terms. Leave those two
-   * out if that text is private too.
+   * It does not cover what is read from the page itself. Leave these out if that is private too:
+   * - `errors` and `captureException` (with or without the module): messages, file names and
+   *   stacks, which can hold the page's address;
+   * - `engagement`: the targets of outbound links and downloads;
+   * - `click`: ids and classes of elements;
+   * - `heatmap`: ids and names of sections and elements;
+   * - `track`: whatever you pass to it.
+   *
+   * An external tag on the same page starts first and sends its page view with the real address;
+   * one from before this option ignores it for good. Use one or the other, not both.
+   *
+   * If the browser refuses the last request, `sendBeacon` takes it. It can't set a referrer policy,
+   * so on a page with `Referrer-Policy: unsafe-url`, or with a collector on the page's own origin,
+   * its `Referer` header still carries the address.
    */
   path?: (pathname: string) => string;
   /** Heatmap module: share of page views it samples, 0 to 1. */
@@ -146,7 +158,15 @@ export async function startAnalytics(
     if (w.__dqBooted) {
       // The tag booted first: its API is the client, so the arms go through it.
       if (typeof w.__dq?.track !== "function") return null;
-      if (options.path) w.__dq.path = options.path;
+      if (options.path) {
+        if (!w.__dq.path) {
+          console.warn(
+            "[decocms/blocks] analytics: another tag started first on this page. It sent the real " +
+              "address before `path` was set, and an older one ignores `path`: remove that tag.",
+          );
+        }
+        w.__dq.path = options.path;
+      }
       for (const name of Object.keys(arms)) w.__dq.setExperiment?.(name, arms[name]);
       return w.__dq;
     }

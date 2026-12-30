@@ -373,13 +373,18 @@ describe("path: an app whose addresses hold ids", () => {
     expect(mine()[0].body.events[0][WIRE.referrer]).toBe(expected);
   });
 
-  it("says / when the function throws, never the real path", async () => {
-    await start({
-      endpoint: url,
-      path: () => {
+  it.each([
+    [
+      "throws",
+      () => {
         throw new Error("no");
       },
-    });
+    ],
+    ["returns nothing", () => undefined],
+    ["returns an empty path", () => ""],
+    ["returns an object", () => ({ toString: () => SECRET })],
+  ])("says / when the function %s, never the real path", async (_, path) => {
+    await start({ endpoint: url, path });
     expect(mine()[0].body.events[0][WIRE.path]).toBe("/");
     expect(JSON.stringify(mine())).not.toContain(SECRET);
   });
@@ -392,11 +397,56 @@ describe("path: an app whose addresses hold ids", () => {
     expect(mine()[0].body.events[0][WIRE.path]).toBe("/orders/:id");
   });
 
-  it("reaches a tag that booted first", async () => {
+  it("reaches a tag that booted first, and warns that it already sent the address", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     w.__dqBooted = true;
     w.__dq = { track: vi.fn() };
     await start({ path: toTemplate });
     expect(w.__dq.path).toBe(toTemplate);
+    expect(String(warn.mock.calls)).toContain("remove that tag");
+    // Our own client started twice (StrictMode) is no such tag.
+    await start({ path: toTemplate });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no search term with it, and the term as always without it", async () => {
+    const terms = () =>
+      mine().flatMap((p) => p.body.events.filter((e) => e[WIRE.name] === "$search"));
+    const api = await start({ endpoint: url, path: toTemplate, modules: ["engagement"] });
+    api!.flush();
+    expect(mine().length).toBeGreaterThan(0);
+    expect(terms()).toEqual([]);
+    expect(JSON.stringify(mine())).not.toContain(SECRET);
+    for (const k of ["__dq", "__dqBooted", "__dqRegister"]) delete w[k];
+    vi.resetModules();
+    (await start({ endpoint: url, modules: ["engagement"] }))!.flush();
+    expect(terms()).toHaveLength(1);
+  });
+
+  it.each([
+    ["another origin", "https://collector.example/_dq/e?ref"],
+    ["the page's own origin", "/_dq/e?ref"],
+  ])("keeps the address out of Referer in every request, to %s", async (_, endpoint) => {
+    const beacon = vi.fn((_url: string) => true);
+    vi.stubGlobal("navigator", { sendBeacon: beacon });
+    const policies = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([u]) => u === endpoint)
+        .map(([, init]) => init?.referrerPolicy);
+    const api = await start({ endpoint, path: toTemplate });
+    api!.track("a");
+    api!.flush();
+    api!.track("b");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(policies()).toEqual(["strict-origin", "strict-origin", "strict-origin"]);
+    // The beacon can't set a policy, so it is not used.
+    expect(beacon.mock.calls.filter(([u]) => u === endpoint)).toEqual([]);
+  });
+
+  it("without it, leaves the referrer policy to the page", async () => {
+    await start({ endpoint: url });
+    expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.referrerPolicy).toBeUndefined();
   });
 });
 
