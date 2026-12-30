@@ -2,6 +2,7 @@ import { getSection, type ResolvedSection } from "@decocms/blocks/cms";
 import { createElement } from "react";
 import { buildHtmlShell } from "../sdk/htmlShell";
 import { LIVE_CONTROLS_SCRIPT } from "./liveControls";
+import { isTopLevelPreviewNavigation, topLevelPreviewForbidden } from "./previewNavigation";
 import { resolvePreviewRequest } from "./resolvePreview";
 import { getPreviewWrapper } from "./setup";
 
@@ -79,6 +80,9 @@ async function renderResolvedSection(section: ResolvedSection): Promise<string> 
  * - Per-request decofile override via AsyncLocalStorage
  */
 export async function handleRender(request: Request): Promise<Response> {
+  // Props come from the request: never render them as a top-level document of
+  // the store's origin (reflected XSS). See ./previewNavigation.
+  if (isTopLevelPreviewNavigation(request)) return topLevelPreviewForbidden();
   try {
     const resolution = await resolvePreviewRequest(request);
     if (resolution.type === "unknown") {
