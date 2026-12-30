@@ -43,7 +43,21 @@ export const LIMITS = {
   itemIds: 20,
   itemIdLen: 64,
   transactionIdLen: 64, // order ids run longer than a prop key
-  flushMs: 10_000,
+  /** The periodic flush is a SAFETY NET, not the delivery path. Everything that matters already
+   *  leaves on its own trigger: the first event of a page load at once (realtime), `purchase` at
+   *  once (the commerce module marks it urgent), a full queue at `eventsPerBatch`, and the rest in
+   *  one sendBeacon when the page is hidden or unloaded. What the timer adds is a POST for every
+   *  window that saw an event in between -- a shelf scrolling into view, a click, an add to cart.
+   *
+   *  At 10 s that was most of the traffic it cost. Measured on Farm on 2026-11-29: 5.16M
+   *  `POST /_dq/e` a day, 18% of every request to www, about 1.5 per pageview, for events that
+   *  would have ridden the final beacon anyway. At 60 s the timer only fires on views longer than a
+   *  minute.
+   *
+   *  The trade: on an SPA, a route's `$pageview` reaches the realtime view up to 60 s late (the
+   *  landing one is still immediate), and a tab killed without `visibilitychange` loses up to 60 s
+   *  of events. Removing the timer entirely would make both unbounded for a long-lived tab. */
+  flushMs: 60_000,
 } as const;
 
 /** `_trunc` is `LowCardinality(String)`. A free-text flag would rebuild the cardinality
