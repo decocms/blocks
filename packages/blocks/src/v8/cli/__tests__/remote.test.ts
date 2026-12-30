@@ -929,6 +929,14 @@ describe("deco schema push and the token", () => {
     for (const [failure, why] of [
       [{ code: 1, stderr: e404 }, "npm error E404"],
       [{ code: 1, stderr: "npm ERR! code ENOTFOUND\nnpm ERR! network\n" }, "npm error ENOTFOUND"],
+      [
+        {
+          code: 1,
+          stderr:
+            "Could not refresh session: fetch failed. Run `decocms auth login --target https://studio.test` to authenticate.\n",
+        },
+        "Studio did not refresh the session",
+      ],
       [{ code: "ENOENT" }, "npx was not found"],
       [{ code: null, killed: true, stderr: "" }, "it did not end in time"],
       [{ code: 7, stderr: "secret text" }, "exit code 7"],

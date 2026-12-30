@@ -70,7 +70,7 @@ takes Studio's tokens.
 | 1 | failed | `deco check` found errors; `deco schema` had errors or `--check` found the file missing or stale; a bad local file; the CDN answered 4xx; the deco Editor answered another 4xx (for example `site_not_found`, `site_ambiguous`: set `DECO_ORG`); any other failure |
 | 2 | conflict | `deco push`: a block changed in the draft since your pull |
 | 3 | auth | No token; the deco Editor answered 401 or 403 (Studio refused the token, or the token has no access to the site); a save refused as unauthorized |
-| 4 | network | The deco Editor or the CDN unreachable or timed out (editor 120 s, CDN 10 s); a 5xx; `npx` could not run the decocms CLI to read your login |
+| 4 | network | The deco Editor or the CDN unreachable or timed out (editor 120 s, CDN 10 s); a 5xx; `npx` could not run the decocms CLI to read your login, or Studio did not refresh the session |
 | 5 | busy | The deco Editor answered 429, 503 `unavailable`, or 409 `production_moved`; a save stopped part way. Run the same command again |
 | 64 | usage | Unknown command or flag, bad flag value, bad draft or revision name, missing `--draft`, no `DECO_SITE`, no `.deco/` for a remote command |
 
@@ -117,7 +117,7 @@ Per command, the result carries:
 | `DECO_SITE (from <source>) isn't a site name: "<value>"` | 64 | Letters, digits, `.`, `_`, `-` |
 | `wrangler.jsonc: invalid JSON: …` | 1 | The CLI parses wrangler files to find `DECO_SITE` |
 | `not logged in to <studio>; run: npx decocms auth login --target=<studio>` | 3 | Log in, or set `DECO_TOKEN` |
-| `could not run the decocms CLI, so your login could not be read: <reason>` | 4 | Not a login problem: npm or the network failed. Try again in a few minutes, or set `DECO_TOKEN` |
+| `could not run the decocms CLI, so your login could not be read: <reason>` | 4 | Not a login problem: npm, the network or Studio failed. Try again in a few minutes, or set `DECO_TOKEN` |
 | `Studio answered 401: … (check DECO_TOKEN, or log in again with npx decocms auth login)` | 3 | New token |
 | `Studio (<url>) unreachable (…)` / `timed out`, `the CDN (…) unreachable (…)` | 4 | Network; retry |
 | `no Studio project of your organizations has site <site>; set DECO_ORG …` / `… projects … have site <site>` | 1 | Set `DECO_ORG`, or fix the project's site in Studio |

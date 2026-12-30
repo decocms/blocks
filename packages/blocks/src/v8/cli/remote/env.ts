@@ -152,9 +152,14 @@ export async function resolveToken(env: Env, run: CommandRunner = runCommand): P
   try {
     out = await run("npx", ["decocms", "auth", "token", `--target=${target}`]);
   } catch (error) {
+    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    // Studio didn't answer the refresh: the session is kept, and a retry can work.
+    // This text names the login command too, so it goes first.
+    if (/could not refresh session/i.test(stderr)) {
+      throw authCliFailed("Studio did not refresh the session");
+    }
     // The decocms CLI's own words for no session, or one that ended: each names its login command.
-    const { stderr } = error as { stderr?: unknown };
-    if (/not logged in|auth login/i.test(String(stderr ?? ""))) throw notLoggedIn(env);
+    if (/not logged in|auth login/i.test(stderr)) throw notLoggedIn(env);
     throw authCliFailed(whyNpxFailed(error));
   }
   const token = out.trim();
